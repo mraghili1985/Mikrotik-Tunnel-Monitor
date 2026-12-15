@@ -13,6 +13,10 @@
 #   times, then asks for a manual check.
 # - Sends Telegram through a healthy tunnel (Telegram is filtered in
 #   Iran) and queues messages while Telegram is unreachable.
+# - Watches every routing table: when a table has no working default
+#   route any more (its kill-switch blackhole is active), its users are
+#   offline - one alert per table. Tables that never had a working route
+#   are ignored.
 # - Reboot notice, daily report, optional Uptime Kuma heartbeat.
 #
 # INSTALL (in the router terminal):
@@ -23,6 +27,8 @@
 # Optional, set before /import:
 #   :global tmName     "Tehran-1"      name in messages (default: identity)
 #   :global tmSkip     "wg-x,gre-y"    tunnels to ignore
+#   :global tmTables   "yes"           watch routing tables (blackhole) - "no" = off
+#   :global tmSkipT    "to-x,to-y"     routing tables to ignore
 #   :global tmPeer     "l2tp-a=10.1.1.1,gre-b=10.2.2.1"  ping targets
 #   :global tmNetIp    "1.1.1.1"       internet check target ("" = off)
 #   :global tmTgVia    "auto"          auto | no | "gre-a,gre-b"
@@ -38,6 +44,8 @@
 :global tmChat
 :global tmName
 :global tmSkip
+:global tmSkipT
+:global tmTables
 :global tmPeer
 :global tmNetIp
 :global tmTgVia
@@ -70,6 +78,8 @@
 :if ([:typeof $tmNetIp] = "str") do={:set netIp $tmNetIp}
 :local via "auto"
 :if ([:len $tmTgVia] > 0) do={:set via $tmTgVia}
+:local tables "yes"
+:if ([:len $tmTables] > 0) do={:set tables $tmTables}
 :local repAt "09:00:00"
 :if ([:len $tmReportAt] > 0) do={:set repAt $tmReportAt}
 
@@ -81,6 +91,9 @@
 /ip route remove [find where comment="TunnelMonitor"]
 /ip firewall address-list remove [find where list="tm-telegram"]
 /ip dns static remove [find where comment="TunnelMonitor"]
+# other scripts (e.g. a kill-switch) may have added routes to tm-tg too
+/ip route remove [find where routing-table="tm-tg"]
+:do {/ipv6 route remove [find where routing-table="tm-tg"]} on-error={}
 :do {/routing table remove [find where name="tm-tg"]} on-error={}
 
 # ---------------------------------------------------------------------
@@ -140,7 +153,7 @@
     }
   }
   :if ([:len $cands] > 0) do={
-    /routing table add name=tm-tg fib comment=TunnelMonitor
+    :if ([:len [/routing table find where name="tm-tg"]] = 0) do={/routing table add name=tm-tg fib comment=TunnelMonitor}
     :local d 1
     :foreach g in=$cands do={
       /ip route add dst-address=0.0.0.0/0 routing-table=tm-tg gateway=$g check-gateway=ping distance=$d comment=TunnelMonitor
@@ -169,8 +182,8 @@
 # Settings (reloaded after every reboot)
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing scripts..."
-/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
-/system script add name=TunnelMonitorLearn policy=read,write,policy,test comment="TunnelMonitor: tunnels that answer ping" source=":global tmCapP \",\"; :global tmCapN \",\""
+/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
+/system script add name=TunnelMonitorLearn policy=read,write,policy,test comment="TunnelMonitor: tunnels that answer ping" source=":global tmCapP \",\"; :global tmCapN \",\"; :global tmCapT \",\""
 
 # ---------------------------------------------------------------------
 # Telegram sender: sends the queue, keeps what fails (max 30) for later
@@ -240,6 +253,9 @@
   :global tmRsT
   :global tmCapP
   :global tmCapN
+  :global tmCapT
+  :global tmSkipT
+  :global tmTables
   :global tmQ
   :global tmBoot
   :global tmRepN
@@ -270,6 +286,7 @@
   :if ([:typeof $tmRepT] != "array") do={:set tmRepT [:toarray ""]}
   :if ([:typeof $tmCapP] != "str") do={:set tmCapP ","}
   :if ([:typeof $tmCapN] != "str") do={:set tmCapN ","}
+  :if ([:typeof $tmCapT] != "str") do={:set tmCapT ","}
   :if ([:typeof $tmRepAt] != "num") do={:set tmRepAt 0}
 
   :local fmt do={
@@ -296,6 +313,13 @@
   :local rsTypes {"l2tp-out";"l2tp-ether";"sstp-out";"ovpn-out";"pptp-out";"wg"}
   :local skip [:toarray $tmSkip]
   :local dirty false
+
+  :local rc [:toarray ""]
+  :local rw [:toarray ""]
+  :local rk [:toarray ""]
+  :local rid [:toarray ""]
+  :local rty [:toarray ""]
+  :local rdn [:toarray ""]
 
   :foreach id in=[/interface find where disabled=no !dynamic] do={
     :local nm [/interface get $id name]
@@ -383,97 +407,150 @@
         }
       }
 
-      :local st ($tmSt->$nm)
-      :if ([:len $st] = 0) do={:set st "ok"; :set ($tmSt->$nm) "ok"}
-      :if ($c = $st) do={
-        :set ($tmPend->$nm) ""
-        :set ($tmCnt->$nm) 0
-      } else={
-        :local cnt 1
-        :if (($tmPend->$nm) = $c) do={
-          :set cnt (($tmCnt->$nm) + 1)
-        } else={
-          :set ($tmPend->$nm) $c
-          :set ($tmPendT->$nm) $now
-        }
-        :set ($tmCnt->$nm) $cnt
-        :local need $failN
-        :if ($c = "ok") do={:set need $upN}
-        :if ($cnt >= $need) do={
-          :local t0 ($tmPendT->$nm)
-          :if ($c = "ok") do={
-            :local s0 ($tmSince->$nm)
-            :if ([:typeof $s0] != "num") do={:set s0 $t0}
-            :local m ($pre . "🟢 " . $nm . " وصل شد\\nمدت قطعی: " . [$fmt ($t0 - $s0)])
-            :local rs ($tmRs->$nm)
-            :if ([:typeof $rs] = "num" && $rs > 0) do={
-              :if ($rs > $maxRs) do={:set rs $maxRs}
-              :set m ($m . "\\n(بعد از " . $rs . " بار ری‌استارت)")
-            }
-            :set tmQ ($tmQ, $m)
-            :local from $s0
-            :if ($from < $tmRepAt) do={:set from $tmRepAt}
-            :local acc ($tmRepT->$nm)
-            :if ([:typeof $acc] != "num") do={:set acc 0}
-            :if ($t0 > $from) do={:set ($tmRepT->$nm) ($acc + ($t0 - $from))}
-            :set ($tmRs->$nm) 0
-            :log info ("[TunnelMonitor] " . $nm . " is back up")
-          } else={
-            :if ($c = "link") do={
-              :set tmQ ($tmQ, ($pre . "🔴 " . $nm . " قطع شد\\nعلت: " . $why . "\\nزمان: " . $stamp))
-            } else={
-              :set tmQ ($tmQ, ($pre . "🟠 " . $nm . ": تانل وصل است ولی اینترنت از آن رد نمی‌شود\\nعلت: " . $why . "\\nزمان: " . $stamp))
-            }
-            :if ($st = "ok") do={
-              :set ($tmSince->$nm) $t0
-              :local k ($tmRepN->$nm)
-              :if ([:typeof $k] != "num") do={:set k 0}
-              :set ($tmRepN->$nm) ($k + 1)
-            }
-            :log warning ("[TunnelMonitor] " . $nm . " " . $c . " problem: " . $why)
-          }
-          :set ($tmSt->$nm) $c
-          :set ($tmWhy->$nm) $why
-          :set ($tmPend->$nm) ""
-          :set ($tmCnt->$nm) 0
-        }
-      }
-
-      :if (($tmSt->$nm) = "link" && $pol != "no" && [:typeof [:find $rsTypes $ty]] = "num" && ($pol = "all" || $isDown)) do={
-        :local rs ($tmRs->$nm)
-        :if ([:typeof $rs] != "num") do={:set rs 0}
-        :local rst ($tmRsT->$nm)
-        :if ([:typeof $rst] != "num") do={:set rst 0}
-        :local gap 0
-        :if ($rs = 1) do={:set gap 300}
-        :if ($rs >= 2) do={:set gap 900}
-        :if (($now - $rst) >= $gap) do={
-          :if ($rs < $maxRs) do={
-            :if ($tmDry = true) do={
-              :put ("[dry] would restart " . $nm)
-            } else={
-              :log warning ("[TunnelMonitor] restarting " . $nm)
-              /interface disable $id
-              :delay 2s
-              /interface enable $id
-            }
-            :set ($tmRs->$nm) ($rs + 1)
-            :set ($tmRsT->$nm) $now
-          } else={
-            :if ($rs = $maxRs) do={
-              :set tmQ ($tmQ, ($pre . "⚠️ " . $nm . " بعد از " . $maxRs . " بار ری‌استارت هنوز قطع است\\nبررسی دستی لازم است"))
-              :set ($tmRs->$nm) ($rs + 1)
-            }
-          }
-        }
-      }
-
-      :if ($tmDebug = true) do={:put ($nm . " [" . $ty . "] target=" . $tgt . " ping=" . $pr . " net=" . $nr . " now=" . $c . " state=" . ($tmSt->$nm) . " " . $why)}
+      :set ($rc->$nm) $c
+      :set ($rw->$nm) $why
+      :set ($rk->$nm) "tun"
+      :set ($rid->$nm) $id
+      :set ($rty->$nm) $ty
+      :set ($rdn->$nm) $isDown
+      :if ($tmDebug = true) do={:put ($nm . " [" . $ty . "] target=" . $tgt . " ping=" . $pr . " net=" . $nr . " now=" . $c . " " . $why)}
     }
   }
 
+  :if ($tmTables != "no") do={
+    :local skipT [:toarray $tmSkipT]
+    :foreach t in=[/routing table find where !dynamic] do={
+      :local tn [/routing table get $t name]
+      :if ($tn != "tm-tg" && [:typeof [:find $skipT $tn]] != "num") do={
+        :local k ("table:" . $tn)
+        :local key ("," . $tn . ",")
+        :local c "ok"
+        :local why ""
+        :if ([:len [/ip route find where routing-table=$tn dst-address=0.0.0.0/0 active=yes !blackhole]] > 0) do={
+          :if ([:typeof [:find $tmCapT $key]] != "num") do={:set tmCapT ($tmCapT . $tn . ","); :set dirty true}
+        } else={
+          :if ([:typeof [:find $tmCapT $key]] = "num") do={
+            :set c "link"
+            :local gws ""
+            :foreach r in=[/ip route find where routing-table=$tn dst-address=0.0.0.0/0 !blackhole] do={:set gws ($gws . [:tostr [/ip route get $r gateway]] . " ")}
+            :if ([:len [/ip route find where routing-table=$tn dst-address=0.0.0.0/0 active=yes blackhole]] > 0) do={
+              :set why ("blackhole فعال است؛ gateway در دسترس نیست: " . $gws)
+            } else={
+              :set why ("هیچ route فعالی ندارد: " . $gws)
+            }
+          }
+        }
+        :set ($rc->$k) $c
+        :set ($rw->$k) $why
+        :set ($rk->$k) "tbl"
+        :if ($tmDebug = true) do={:put ("table " . $tn . " now=" . $c . " " . $why)}
+      }
+    }
+  }
+
+  :foreach nm,c in=$rc do={
+    :local why ($rw->$nm)
+    :local kind ($rk->$nm)
+    :local label $nm
+    :if ($kind = "tbl") do={:set label ("جدول " . [:pick $nm 6 [:len $nm]])}
+    :local st ($tmSt->$nm)
+    :if ([:len $st] = 0) do={:set st "ok"; :set ($tmSt->$nm) "ok"}
+    :if ($c = $st) do={
+      :set ($tmPend->$nm) ""
+      :set ($tmCnt->$nm) 0
+    } else={
+      :local cnt 1
+      :if (($tmPend->$nm) = $c) do={
+        :set cnt (($tmCnt->$nm) + 1)
+      } else={
+        :set ($tmPend->$nm) $c
+        :set ($tmPendT->$nm) $now
+      }
+      :set ($tmCnt->$nm) $cnt
+      :local need $failN
+      :if ($c = "ok") do={:set need $upN}
+      :if ($cnt >= $need) do={
+        :local t0 ($tmPendT->$nm)
+        :if ($c = "ok") do={
+          :local s0 ($tmSince->$nm)
+          :if ([:typeof $s0] != "num") do={:set s0 $t0}
+          :local m ($pre . "🟢 " . $label . " وصل شد\\nمدت قطعی: " . [$fmt ($t0 - $s0)])
+          :if ($kind = "tbl") do={:set m ($pre . "✅ " . $label . " دوباره مسیر اینترنت دارد\\nمدت قطعی: " . [$fmt ($t0 - $s0)])}
+          :local rs ($tmRs->$nm)
+          :if ([:typeof $rs] = "num" && $rs > 0) do={
+            :if ($rs > $maxRs) do={:set rs $maxRs}
+            :set m ($m . "\\n(بعد از " . $rs . " بار ری‌استارت)")
+          }
+          :set tmQ ($tmQ, $m)
+          :local from $s0
+          :if ($from < $tmRepAt) do={:set from $tmRepAt}
+          :local acc ($tmRepT->$nm)
+          :if ([:typeof $acc] != "num") do={:set acc 0}
+          :if ($t0 > $from) do={:set ($tmRepT->$nm) ($acc + ($t0 - $from))}
+          :set ($tmRs->$nm) 0
+          :log info ("[TunnelMonitor] " . $nm . " is back up")
+        } else={
+          :if ($kind = "tbl") do={
+            :set tmQ ($tmQ, ($pre . "⛔ " . $label . " مسیر اینترنت ندارد؛ کاربرانش قطع هستند\\nعلت: " . $why . "\\nزمان: " . $stamp))
+          } else={
+            :if ($c = "link") do={
+              :set tmQ ($tmQ, ($pre . "🔴 " . $label . " قطع شد\\nعلت: " . $why . "\\nزمان: " . $stamp))
+            } else={
+              :set tmQ ($tmQ, ($pre . "🟠 " . $label . ": تانل وصل است ولی اینترنت از آن رد نمی‌شود\\nعلت: " . $why . "\\nزمان: " . $stamp))
+            }
+          }
+          :if ($st = "ok") do={
+            :set ($tmSince->$nm) $t0
+            :local k ($tmRepN->$nm)
+            :if ([:typeof $k] != "num") do={:set k 0}
+            :set ($tmRepN->$nm) ($k + 1)
+          }
+          :log warning ("[TunnelMonitor] " . $nm . " " . $c . " problem: " . $why)
+        }
+        :set ($tmSt->$nm) $c
+        :set ($tmWhy->$nm) $why
+        :set ($tmPend->$nm) ""
+        :set ($tmCnt->$nm) 0
+      }
+    }
+
+    :local ty ($rty->$nm)
+    :if ($kind = "tun" && ($tmSt->$nm) = "link" && $pol != "no" && [:typeof [:find $rsTypes $ty]] = "num" && ($pol = "all" || ($rdn->$nm) = true)) do={
+      :local rs ($tmRs->$nm)
+      :if ([:typeof $rs] != "num") do={:set rs 0}
+      :local rst ($tmRsT->$nm)
+      :if ([:typeof $rst] != "num") do={:set rst 0}
+      :local gap 0
+      :if ($rs = 1) do={:set gap 300}
+      :if ($rs >= 2) do={:set gap 900}
+      :if (($now - $rst) >= $gap) do={
+        :if ($rs < $maxRs) do={
+          :if ($tmDry = true) do={
+            :put ("[dry] would restart " . $nm)
+          } else={
+            :log warning ("[TunnelMonitor] restarting " . $nm)
+            /interface disable ($rid->$nm)
+            :delay 2s
+            /interface enable ($rid->$nm)
+          }
+          :set ($tmRs->$nm) ($rs + 1)
+          :set ($tmRsT->$nm) $now
+        } else={
+          :if ($rs = $maxRs) do={
+            :set tmQ ($tmQ, ($pre . "⚠️ " . $nm . " بعد از " . $maxRs . " بار ری‌استارت هنوز قطع است\\nبررسی دستی لازم است"))
+            :set ($tmRs->$nm) ($rs + 1)
+          }
+        }
+      }
+    }
+  }
+
+  :local keepSt [:toarray ""]
+  :foreach k,v in=$tmSt do={:if ([:len ($rc->$k)] > 0) do={:set ($keepSt->$k) $v}}
+  :set tmSt $keepSt
+
   :if ($dirty && $tmDry != true && [:len [/system script find where name="TunnelMonitorLearn"]] > 0) do={
-    /system script set [find where name="TunnelMonitorLearn"] source=(":global tmCapP \"" . $tmCapP . "\"; :global tmCapN \"" . $tmCapN . "\"")
+    /system script set [find where name="TunnelMonitorLearn"] source=(":global tmCapP \"" . $tmCapP . "\"; :global tmCapN \"" . $tmCapN . "\"; :global tmCapT \"" . $tmCapT . "\"")
   }
   :if ([:len $tmKuma] > 0 && $tmDry != true) do={
     :do {/tool fetch url=($tmKuma . "?status=up&msg=OK") output=none} on-error={:log warning "[TunnelMonitor] Kuma push failed"}
@@ -528,11 +605,13 @@
       } else={
         :set ok ($ok + 1)
       }
+      :local label $k
+      :if ([:pick $k 0 6] = "table:") do={:set label ("جدول " . [:pick $k 6 [:len $k]])}
       :local e "🟢"
       :if ($v = "link") do={:set e "🔴"}
       :if ($v = "net") do={:set e "🟠"}
       :if ($n > 0 || $v != "ok") do={
-        :set lines ($lines . "\\n" . $e . " " . $k . ": " . $n . " بار قطعی، مجموع " . [$fmt $t] . $cur)
+        :set lines ($lines . "\\n" . $e . " " . $label . ": " . $n . " بار قطعی، مجموع " . [$fmt $t] . $cur)
       }
     }
     :local m ("[" . $who . "] 📊 گزارش روزانه\\nسالم: " . $ok . " | مشکل‌دار: " . $bad)
@@ -551,7 +630,6 @@
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing schedulers..."
 /system scheduler add name=TunnelMonitorBoot start-time=startup interval=0 policy=read,write,policy,test,sensitive comment="TunnelMonitor: reload settings after reboot" on-event="/system script run TunnelMonitorConfig; /system script run TunnelMonitorLearn; :global tmBoot true"
-/system scheduler add name=TunnelMonitorSched start-time=startup interval=1m policy=read,write,policy,test,sensitive comment="TunnelMonitor: check tunnels" on-event="/system script run TunnelMonitor"
 :if ($repAt != "no") do={
   /system scheduler add name=TunnelMonitorDaily start-time=$repAt interval=1d policy=read,write,policy,test,sensitive comment="TunnelMonitor: daily report" on-event="/system script run TunnelMonitorReport"
 }
@@ -573,6 +651,7 @@
 :global tmRepAt
 :global tmCapP
 :global tmCapN
+:global tmCapT
 :global tmBusy
 :global tmBoot
 :set tmSt [:toarray ""]
@@ -589,6 +668,7 @@
 :set tmRepAt [:tonum [/system resource get uptime]]
 :set tmCapP ","
 :set tmCapN ","
+:set tmCapT ","
 :set tmBusy 0
 :set tmBoot false
 /system script run TunnelMonitorConfig
@@ -602,7 +682,14 @@
 :local pingOnly ""
 :local runOnly ""
 :local cnt 0
+:local tWatch ""
+:local tIdle ""
+:local tCnt 0
 :foreach k,v in=$tmSt do={
+  :if ([:pick $k 0 6] = "table:") do={
+    :local tn [:pick $k 6 [:len $k]]
+    :if ([:typeof [:find $tmCapT ("," . $tn . ",")]] = "num") do={:set tWatch ($tWatch . $tn . " "); :set tCnt ($tCnt + 1)} else={:set tIdle ($tIdle . $tn . " ")}
+  } else={
   :set cnt ($cnt + 1)
   :local key ("," . $k . ",")
   :if ([:typeof [:find $tmCapN $key]] = "num") do={
@@ -610,11 +697,14 @@
   } else={
     :if ([:typeof [:find $tmCapP $key]] = "num") do={:set pingOnly ($pingOnly . $k . " ")} else={:set runOnly ($runOnly . $k . " ")}
   }
+  }
 }
 :local msg ("[" . $who . "] ✅ مانیتور تانل نصب شد\\nتعداد تانل: " . $cnt)
 :if ([:len $full] > 0) do={:set msg ($msg . "\\n\\nپینگ + اینترنت: " . $full)}
 :if ([:len $pingOnly] > 0) do={:set msg ($msg . "\\n\\nفقط پینگ: " . $pingOnly)}
 :if ([:len $runOnly] > 0) do={:set msg ($msg . "\\n\\nبدون پاسخ پینگ (فقط وضعیت running): " . $runOnly)}
+:if ([:len $tWatch] > 0) do={:set msg ($msg . "\\n\\nجدول‌های پایش‌شده (" . $tCnt . "): " . $tWatch)}
+:if ([:len $tIdle] > 0) do={:set msg ($msg . "\\n\\nجدول‌های بدون مسیر فعال (پایش نمی‌شوند تا یک بار مسیر بگیرند): " . $tIdle)}
 :set msg ($msg . "\\n\\nمسیر تلگرام: " . $tgInfo)
 :set tmQ ($tmQ, $msg)
 # the new Telegram route may need a few seconds (check-gateway) - retry
@@ -625,11 +715,14 @@
   :set try ($try + 1)
 }
 
+/system scheduler add name=TunnelMonitorSched start-time=startup interval=1m policy=read,write,policy,test,sensitive comment="TunnelMonitor: check tunnels" on-event="/system script run TunnelMonitor"
 :put ""
 :put ("[TunnelMonitor] tunnels watched: " . $cnt)
 :put ("  ping + internet : " . $full)
 :put ("  ping only       : " . $pingOnly)
 :put ("  running only    : " . $runOnly)
+:put ("[TunnelMonitor] routing tables watched: " . $tWatch)
+:put ("  no working route now (ignored): " . $tIdle)
 :if ($tmDry != true) do={
   :if ([:len $tmQ] = 0) do={
     :put "[TunnelMonitor] OK - test message sent to Telegram."
