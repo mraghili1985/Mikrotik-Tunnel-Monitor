@@ -19,10 +19,11 @@
 #   are ignored.
 # - Two modes (tmMode):
 #   monitor  (default) alerts only; users are never touched.
-#   advanced also takes users of a table with no route out of service:
-#            its OVPN servers are disabled until the table is back, and
-#            its L2TP/SSTP/PPTP/IKEv2 users are disconnected so their
-#            clients move to another router.
+#   advanced also disables the VPN servers whose users go to a table
+#            with no route (OVPN, L2TP, SSTP, PPTP, IKEv2), so users move
+#            to other routers, and enables them again when it is back.
+#            Server -> table: default profile (or IKEv2 mode-config) ->
+#            its address / pool -> mangle mark-routing rule.
 # - Reboot notice, daily report, optional Uptime Kuma heartbeat.
 #
 # INSTALL (in the router terminal):
@@ -37,7 +38,8 @@
 #   :global tmTables   "yes"           watch routing tables (blackhole) - "no" = off
 #   :global tmSkipT    "to-x,to-y"     routing tables to ignore
 #   :global tmMode     "monitor"       monitor | advanced
-#   :global tmOvpn     "yes"           advanced only: "no" = keep OVPN servers on
+#   :global tmSrv      "ovpn,l2tp,sstp,pptp,ikev2"  advanced only: servers
+#                                      to take out of service ("no" = none)
 #   :global tmPeer     "l2tp-a=10.1.1.1,gre-b=10.2.2.1"  ping targets
 #   :global tmNetIp    "1.1.1.1,8.8.8.8,9.9.9.9"  internet check targets; alert only
 #                                      when none answers ("" = off)
@@ -45,9 +47,6 @@
 #   :global tmTgRelay  "https://tg.example.com"  Cloudflare Worker relay, used
 #                                      when Telegram fails through tunnels
 #   :global tmTgKey    "long-random-text"  the relay's RELAY_KEY secret
-#   :global tmKick     "yes"           advanced only: users to disconnect:
-#                                      yes (l2tp,sstp,pptp,ikev2) | no | list,
-#                                      e.g. "l2tp,ikev2"
 #   :global tmFailN    3               failed checks (minutes) before alert
 #   :global tmUpN      2               good checks before "back up"
 #   :global tmRestart  "down"          down | all | no
@@ -64,12 +63,11 @@
 :global tmSkipT
 :global tmTables
 :global tmMode
-:global tmOvpn
+:global tmSrv
+:global tmSrvMap
 :global tmOff
 :global tmTgRelay
 :global tmTgKey
-:global tmKick
-:global tmKicked
 :global tmPeer
 :global tmNetIp
 :global tmTgVia
@@ -102,25 +100,35 @@
 :if ([:typeof $tmNetIp] = "str" && $tmNetIp != "1.1.1.1") do={:set netIp $tmNetIp}
 :local via "auto"
 :if ([:len $tmTgVia] > 0) do={:set via $tmTgVia}
-# upgrading from a version without modes: its tmOvpn/tmKick were defaults, not choices
-:local oldCfg [/system script find where name="TunnelMonitorConfig"]
-:if ([:len $oldCfg] > 0 && [:typeof [:find [/system script get ($oldCfg->0) source] "tmMode"]] != "num") do={:set tmOvpn ""; :set tmKick ""}
 :local mode "monitor"
 :if ($tmMode = "advanced") do={:set mode "advanced"}
-:local ovpn "no"
-:if ($mode = "advanced") do={:set ovpn "yes"; :if ([:len $tmOvpn] > 0) do={:set ovpn $tmOvpn}}
+:local srv "no"
+:if ($mode = "advanced") do={:set srv "ovpn,l2tp,sstp,pptp,ikev2"; :if ([:len $tmSrv] > 0) do={:set srv $tmSrv}}
 :if ([:len $tmTgRelay] > 0 && [:pick $tmTgRelay ([:len $tmTgRelay] - 1)] = "/") do={:set tmTgRelay [:pick $tmTgRelay 0 ([:len $tmTgRelay] - 1)]}
-:local kick "no"
-:if ($mode = "advanced") do={:set kick "yes"; :if ([:len $tmKick] > 0) do={:set kick $tmKick}}
-:if ($kick = "yes") do={:set kick "l2tp,sstp,pptp,ikev2"}
 :local tables "yes"
 :if ([:len $tmTables] > 0) do={:set tables $tmTables}
 :local repAt "09:00:00"
 :if ([:len $tmReportAt] > 0) do={:set repAt $tmReportAt}
 
 :put "[TunnelMonitor] removing previous installation (v1 or v2)..."
-:foreach n in=[:toarray $tmOff] do={
-  :if ([:len $n] > 0) do={:do {/interface ovpn-server server enable [find where name=$n]; :put ("[TunnelMonitor] re-enabled ovpn server " . $n)} on-error={}}
+# turn back on every server a previous version took out of service
+:foreach k in=[:toarray $tmOff] do={
+  :if ([:len $k] > 0) do={
+    :do {
+      :if ([:pick $k 0 5] = "ovpn:") do={/interface ovpn-server server enable [find where name=[:pick $k 5 [:len $k]]]} else={
+        :if ($k = "l2tp") do={/interface l2tp-server server set enabled=yes} else={
+          :if ($k = "sstp") do={/interface sstp-server server set enabled=yes} else={
+            :if ($k = "pptp") do={/interface pptp-server server set enabled=yes} else={
+              :if ([:pick $k 0 6] = "ikev2:") do={/ip ipsec identity enable [find where peer=[:pick $k 6 [:len $k]] !dynamic]} else={
+                /interface ovpn-server server enable [find where name=$k]
+              }
+            }
+          }
+        }
+      }
+      :put ("[TunnelMonitor] re-enabled server " . $k)
+    } on-error={}
+  }
 }
 :set tmOff ","
 /system scheduler remove [find where name~"^TunnelMonitor"]
@@ -221,7 +229,7 @@
 # Settings (reloaded after every reboot)
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing scripts..."
-/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmMode \"" . $mode . "\"; :global tmOvpn \"" . $ovpn . "\"; :global tmKick \"" . $kick . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
+/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmMode \"" . $mode . "\"; :global tmSrv \"" . $srv . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
 /system script add name=TunnelMonitorLearn policy=read,write,policy,test comment="TunnelMonitor: tunnels that answer ping" source=":global tmCapP \",\"; :global tmCapN \",\"; :global tmCapT \",\"; :global tmOff \",\""
 
 # ---------------------------------------------------------------------
@@ -638,109 +646,139 @@
     }
   }
 
-  :global tmOvpn
+  :global tmSrv
   :global tmOff
+  :global tmSrvMap
   :if ([:typeof $tmOff] != "str") do={:set tmOff ","}
-  :if ($tmOvpn != "no") do={
-    :foreach s in=[/interface ovpn-server server find] do={
-      :local sn [/interface ovpn-server server get $s name]
-      :local skey ("," . $sn . ",")
-      :local tbl ""
-      :local pf [/interface ovpn-server server get $s default-profile]
-      :local pids [/ppp profile find where name=$pf]
+  :set tmSrvMap ""
+  :if (([:len $tmSrv] > 0) && ($tmSrv != "no")) do={ :onerror srvErr in={
+    # first address of an IP pool
+    :local poolIp do={
+      :local r ""
+      :local ps [/ip pool find where name=$1]
+      :if ([:len $ps] > 0) do={
+        :local rg [:tostr [/ip pool get ($ps->0) ranges]]
+        :local cut [:len $rg]
+        :foreach c in={"-";",";";"} do={:local q [:find $rg $c]; :if (([:typeof $q] = "num") && ($q < $cut)) do={:set cut $q}}
+        :set r [:pick $rg 0 $cut]
+        :local sl [:find $r "/"]
+        :if ([:typeof $sl] = "num") do={:set r [:pick $r 0 $sl]}
+      }
+      :return $r
+    }
+    # an address that users of a PPP profile get (local-address, else remote-address / its pool)
+    :local pfIp do={
+      :local r ""
+      :local pids [/ppp profile find where name=$1]
       :if ([:len $pids] > 0) do={
-        :local la [:tostr [/ppp profile get ($pids->0) local-address]]
-        :if ([:len $la] > 0) do={
-          :foreach r in=[/ip firewall mangle find where chain=prerouting action=mark-routing !disabled src-address~"/"] do={
-            :if ([:len $tbl] = 0) do={
-              :do {:if ([:toip $la] in [/ip firewall mangle get $r src-address]) do={:set tbl [/ip firewall mangle get $r new-routing-mark]}} on-error={}
+        :foreach f in={"local-address";"remote-address"} do={
+          :if ([:len $r] = 0) do={
+            :local v [:tostr [/ppp profile get ($pids->0) $f]]
+            :if ([:len $v] > 0) do={
+              :if ([:typeof [:toip $v]] = "ip") do={:set r $v} else={:set r [$poolIp $v]}
             }
           }
         }
       }
-      :local tst ""
-      :if ([:len $tbl] > 0) do={:set tst ($tmSt->("table:" . $tbl))}
-      :local port [/interface ovpn-server server get $s port]
-      :if ([:typeof [:find $tmOff $skey]] = "num") do={
-        :if ($tst != "link") do={
-          :if ($tmDry = true) do={:put ("[dry] would enable ovpn " . $sn)} else={/interface ovpn-server server enable $s}
-          :local p [:find $tmOff $skey]
-          :set tmOff ([:pick $tmOff 0 $p] . "," . [:pick $tmOff ($p + [:len $skey]) [:len $tmOff]])
-          :set dirty true
-          :set tmQ ($tmQ, ($pre . "▶️ سرور OVPN " . $sn . " (پورت " . $port . ") دوباره فعال شد"))
-          :log info ("[TunnelMonitor] ovpn server " . $sn . " enabled again")
-        }
-      } else={
-        :if ($tst = "link" && [/interface ovpn-server server get $s disabled] = false) do={
-          :if ($tmDry = true) do={:put ("[dry] would disable ovpn " . $sn)} else={/interface ovpn-server server disable $s}
-          :set tmOff ($tmOff . $sn . ",")
-          :set dirty true
-          :set tmQ ($tmQ, ($pre . "⏸ سرور OVPN " . $sn . " (پورت " . $port . ") موقتاً غیرفعال شد، چون جدول " . $tbl . " مسیر اینترنت ندارد\\nوقتی جدول برگردد، خودکار فعال می‌شود"))
-          :log warning ("[TunnelMonitor] ovpn server " . $sn . " disabled (table " . $tbl . " down)")
+      :return $r
+    }
+    # routing table that mangle sends this address to
+    :local ipTbl do={
+      :local t ""
+      :if ([:typeof [:toip $1]] = "ip") do={
+        :foreach r in=[/ip firewall mangle find where chain=prerouting action=mark-routing !disabled src-address~"/"] do={
+          :if ([:len $t] = 0) do={:do {:if ([:toip $1] in [/ip firewall mangle get $r src-address]) do={:set t [/ip firewall mangle get $r new-routing-mark]}} on-error={}}
         }
       }
-      :if ($tmDebug = true) do={:put ("ovpn " . $sn . " -> " . $tbl . " table-state=" . $tst)}
+      :return $t
     }
-  }
-
-  :global tmKick
-  :global tmKicked
-  :if ([:typeof $tmKicked] != "str") do={:set tmKicked ","}
-  :if ([:len $tmKick] > 0 && $tmKick != "no") do={
-    :local svcA [:toarray $tmKick]
-    :local kc [:toarray ""]
-    :foreach r in=[/ip firewall mangle find where chain=prerouting action=mark-routing !disabled src-address~"/"] do={
-      :local tb [/ip firewall mangle get $r new-routing-mark]
-      :if (($tmSt->("table:" . $tb)) = "link") do={
-        :local net [/ip firewall mangle get $r src-address]
-        :local n 0
-        :if ([:typeof ($kc->$tb)] = "num") do={:set n ($kc->$tb)}
-        :foreach sv in=$svcA do={
-          :if ($sv = "ikev2") do={
-            :do {
-              :foreach a in=[/ip ipsec active-peers find] do={
-                :do {
-                  :local da [:tostr [/ip ipsec active-peers get $a dynamic-address]]
-                  :if ([:len $da] > 0 && ([:toip $da] in $net)) do={
-                    :if ($tmDry = true) do={:put ("[dry] would kick ikev2 " . $da)} else={/ip ipsec active-peers remove $a}
-                    :set n ($n + 1)
-                  }
-                } on-error={}
-              }
-            } on-error={}
-          } else={
-            :foreach a in=[/ppp active find where service=$sv] do={
-              :do {
-                :local ad [:tostr [/ppp active get $a address]]
-                :if ([:len $ad] > 0 && ([:toip $ad] in $net)) do={
-                  :if ($tmDry = true) do={:put ("[dry] would kick " . $sv . " " . [/ppp active get $a name])} else={/ppp active remove $a}
-                  :set n ($n + 1)
-                }
-              } on-error={}
-            }
+    :local cand [:toarray ""]
+    :local isOn [:toarray ""]
+    :local svA [:toarray $tmSrv]
+    :if ([:typeof [:find $svA "ovpn"]] = "num") do={
+      :foreach s in=[/interface ovpn-server server find] do={
+        :local k ("ovpn:" . [/interface ovpn-server server get $s name])
+        :set ($cand->$k) [$ipTbl [$pfIp [/interface ovpn-server server get $s default-profile] poolIp=$poolIp]]
+        :set ($isOn->$k) (![/interface ovpn-server server get $s disabled])
+      }
+    }
+    :if ([:typeof [:find $svA "l2tp"]] = "num") do={
+      :set ($cand->"l2tp") [$ipTbl [$pfIp [/interface l2tp-server server get default-profile] poolIp=$poolIp]]
+      :set ($isOn->"l2tp") [/interface l2tp-server server get enabled]
+    }
+    :if ([:typeof [:find $svA "sstp"]] = "num") do={
+      :set ($cand->"sstp") [$ipTbl [$pfIp [/interface sstp-server server get default-profile] poolIp=$poolIp]]
+      :set ($isOn->"sstp") [/interface sstp-server server get enabled]
+    }
+    :if ([:typeof [:find $svA "pptp"]] = "num") do={
+      :set ($cand->"pptp") [$ipTbl [$pfIp [/interface pptp-server server get default-profile] poolIp=$poolIp]]
+      :set ($isOn->"pptp") [/interface pptp-server server get enabled]
+    }
+    :if ([:typeof [:find $svA "ikev2"]] = "num") do={
+      :foreach i in=[/ip ipsec identity find where !dynamic] do={
+        :do {
+          :local mc [:tostr [/ip ipsec identity get $i mode-config]]
+          :local mids [/ip ipsec mode-config find where name=$mc responder=yes]
+          :if ([:len $mids] > 0) do={
+            :local k ("ikev2:" . [/ip ipsec identity get $i peer])
+            :local ap [:tostr [/ip ipsec mode-config get ($mids->0) address-pool]]
+            :local ip ""
+            :if ([:len $ap] > 0) do={:set ip [$poolIp $ap]} else={:set ip [:tostr [/ip ipsec mode-config get ($mids->0) address]]}
+            :set ($cand->$k) [$ipTbl $ip]
+            :if (![/ip ipsec identity get $i disabled]) do={:set ($isOn->$k) true} else={:if ([:typeof ($isOn->$k)] != "bool") do={:set ($isOn->$k) false}}
+          }
+        } on-error={}
+      }
+    }
+    # turn a server off / on: key ovpn:<name> | l2tp | sstp | pptp | ikev2:<peer>
+    :local srvSet do={
+      :if ([:pick $1 0 5] = "ovpn:") do={
+        :local n [:pick $1 5 [:len $1]]
+        :if ($2 = "on") do={/interface ovpn-server server enable [find where name=$n]} else={/interface ovpn-server server disable [find where name=$n]}
+      }
+      :if ($1 = "l2tp") do={:if ($2 = "on") do={/interface l2tp-server server set enabled=yes} else={/interface l2tp-server server set enabled=no}}
+      :if ($1 = "sstp") do={:if ($2 = "on") do={/interface sstp-server server set enabled=yes} else={/interface sstp-server server set enabled=no}}
+      :if ($1 = "pptp") do={:if ($2 = "on") do={/interface pptp-server server set enabled=yes} else={/interface pptp-server server set enabled=no}}
+      :if ([:pick $1 0 6] = "ikev2:") do={
+        :local p [:pick $1 6 [:len $1]]
+        :if ($2 = "on") do={/ip ipsec identity enable [find where peer=$p !dynamic]} else={/ip ipsec identity disable [find where peer=$p !dynamic]}
+      }
+    }
+    :local srvName do={
+      :if ([:pick $1 0 5] = "ovpn:") do={:return ("OVPN " . [:pick $1 5 [:len $1]])}
+      :if ([:pick $1 0 6] = "ikev2:") do={:return ("IKEv2 " . [:pick $1 6 [:len $1]])}
+      :if ($1 = "l2tp") do={:return "L2TP"}
+      :if ($1 = "sstp") do={:return "SSTP"}
+      :return "PPTP"
+    }
+    :foreach k,tb in=$cand do={
+      :if ([:len $tb] > 0) do={
+        :local nm [$srvName $k]
+        :local mk ("," . $k . ",")
+        :local tst ($tmSt->("table:" . $tb))
+        :if ((($isOn->$k) = true) || ([:typeof [:find $tmOff $mk]] = "num")) do={:set tmSrvMap ($tmSrvMap . $nm . "→" . $tb . " ")}
+        :if ([:typeof [:find $tmOff $mk]] = "num") do={
+          :if ($tst != "link") do={
+            :if ($tmDry = true) do={:put ("[dry] would enable " . $nm)} else={$srvSet $k "on"}
+            :local p [:find $tmOff $mk]
+            :set tmOff ([:pick $tmOff 0 $p] . "," . [:pick $tmOff ($p + [:len $mk]) [:len $tmOff]])
+            :set dirty true
+            :set tmQ ($tmQ, ($pre . "▶️ سرور " . $nm . " دوباره فعال شد (جدول " . $tb . " برگشت)"))
+            :log info ("[TunnelMonitor] server " . $nm . " enabled again")
+          }
+        } else={
+          :if (($tst = "link") && (($isOn->$k) = true)) do={
+            :if ($tmDry = true) do={:put ("[dry] would disable " . $nm)} else={$srvSet $k "off"}
+            :set tmOff ($tmOff . $k . ",")
+            :set dirty true
+            :set tmQ ($tmQ, ($pre . "⏸ سرور " . $nm . " موقتاً غیرفعال شد، چون جدول " . $tb . " مسیر اینترنت ندارد\\nوقتی جدول برگردد، خودکار فعال می‌شود"))
+            :log warning ("[TunnelMonitor] server " . $nm . " disabled (table " . $tb . " down)")
           }
         }
-        :set ($kc->$tb) $n
+        :if ($tmDebug = true) do={:put ("server " . $nm . " -> " . $tb . " table-state=" . $tst)}
       }
     }
-    :foreach tb,n in=$kc do={
-      :if ([:typeof [:find $tmKicked ("," . $tb . ",")]] != "num") do={
-        :set tmKicked ($tmKicked . $tb . ",")
-        :set tmQ ($tmQ, ($pre . "🚫 کاربران " . $tmKick . " جدول " . $tb . " قطع شدند (" . $n . " اتصال)\\nتا برگشت جدول، هر کاربری از این جدول وصل شود قطع می‌شود تا به روتر دیگری برود"))
-        :log warning ("[TunnelMonitor] kicked " . $n . " user(s) of table " . $tb)
-      } else={
-        :if ($n > 0) do={:log info ("[TunnelMonitor] kicked " . $n . " more user(s) of table " . $tb)}
-      }
-    }
-  }
-  :foreach tb in=[:toarray $tmKicked] do={
-    :if ([:len $tb] > 0 && ($tmSt->("table:" . $tb)) != "link") do={
-      :local p [:find $tmKicked ("," . $tb . ",")]
-      :set tmKicked ([:pick $tmKicked 0 $p] . "," . [:pick $tmKicked ($p + [:len $tb] + 2) [:len $tmKicked]])
-      :set tmQ ($tmQ, ($pre . "↩️ جدول " . $tb . ": کاربران دوباره می‌توانند به این روتر وصل شوند"))
-      :log info ("[TunnelMonitor] table " . $tb . " back, users no longer kicked")
-    }
-  }
+  } do={:log error ("[TunnelMonitor] server control error: " . $srvErr)} }
 
   :local keepSt [:toarray ""]
   :foreach k,v in=$tmSt do={:if ([:len ($rc->$k)] > 0) do={:set ($keepSt->$k) $v}}
@@ -908,25 +946,13 @@
 :if ([:len $runOnly] > 0) do={:set msg ($msg . "\\n\\nبدون پاسخ پینگ (فقط وضعیت running): " . $runOnly)}
 :if ([:len $tWatch] > 0) do={:set msg ($msg . "\\n\\nجدول‌های پایش‌شده (" . $tCnt . "): " . $tWatch)}
 :if ([:len $tIdle] > 0) do={:set msg ($msg . "\\n\\nجدول‌های بدون مسیر فعال (پایش نمی‌شوند تا یک بار مسیر بگیرند): " . $tIdle)}
-:if ($ovpn != "no") do={
-  :local ov ""
-  :foreach sv in=[/interface ovpn-server server find where !disabled] do={
-    :local pf [/interface ovpn-server server get $sv default-profile]
-    :local tb ""
-    :local pids [/ppp profile find where name=$pf]
-    :if ([:len $pids] > 0) do={
-      :local la [:tostr [/ppp profile get ($pids->0) local-address]]
-      :if ([:len $la] > 0) do={
-        :foreach r in=[/ip firewall mangle find where chain=prerouting action=mark-routing !disabled src-address~"/"] do={
-          :if ([:len $tb] = 0) do={:do {:if ([:toip $la] in [/ip firewall mangle get $r src-address]) do={:set tb [/ip firewall mangle get $r new-routing-mark]}} on-error={}}
-        }
-      }
-    }
-    :if ([:len $tb] > 0) do={:set ov ($ov . [/interface ovpn-server server get $sv name] . "→" . $tb . " ")}
+:if ($srv != "no") do={
+  :if ([:len $tmSrvMap] > 0) do={
+    :set msg ($msg . "\\n\\nسرورها ← جدول (با قطع جدول، سرور موقتاً غیرفعال می‌شود): " . $tmSrvMap)
+  } else={
+    :set msg ($msg . "\\n\\nسرورها: هیچ سروری به جدول‌ها وصل پیدا نشد")
   }
-  :if ([:len $ov] > 0) do={:set msg ($msg . "\\n\\nسرورهای OVPN (با قطع جدول، موقتاً غیرفعال می‌شوند): " . $ov)}
 }
-:if ($kick != "no") do={:set msg ($msg . "\\n\\nقطع کاربران جدولِ قطع: " . $kick)}
 :if ([:len $tmTgRelay] > 0) do={:set msg ($msg . "\\n\\nرلهٔ تلگرام: فعال")}
 :set msg ($msg . "\\n\\nمسیر تلگرام: " . $tgInfo)
 :set tmQ ($tmQ, $msg)
