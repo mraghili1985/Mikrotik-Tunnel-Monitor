@@ -1,0 +1,11 @@
+// Cloudflare Workers Builds (Git) config for the Telegram relay.
+// In the dashboard set: Build > Root directory = cloudflare
+// "name" must be the same as the Worker's name in the dashboard.
+// The RELAY_KEY secret is set in the dashboard and kept on every deploy.
+{
+  "name": "tg-relay",
+  "main": "telegram-relay-worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "keep_vars": true
+}

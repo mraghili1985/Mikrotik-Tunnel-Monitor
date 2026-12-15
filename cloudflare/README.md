@@ -20,6 +20,16 @@
 2. یک نام بدهید، مثلاً `tg-relay`، و **Deploy** کنید.
 3. **Edit code** را بزنید، همهٔ کد را پاک کنید و محتوای [`telegram-relay-worker.js`](telegram-relay-worker.js) را جایگزین کنید، سپس **Deploy**.
 
+### روش دوم: ساخت از روی همین ریپو (Git)
+
+1. **Workers & Pages** ← **Create** ← **Import a repository** ← ریپوی `Mikrotik-Tunnel-Monitor`.
+2. **Project name:** `tg-relay` (باید با `name` در [`wrangler.jsonc`](wrangler.jsonc) یکی باشد).
+3. **Advanced settings** ← **Root directory / Path:** `cloudflare`
+4. **Build command:** خالی. **Deploy command:** `npx wrangler deploy` (پیش‌فرض).
+5. **Create and deploy**. از این به بعد هر push به `main`، Worker را خودکار به‌روز می‌کند.
+
+اگر Worker از قبل با نام دیگری ساخته شده، در **Settings** ← **Build** همین Root directory را بگذارید و `name` را در `wrangler.jsonc` با نام آن Worker یکی کنید.
+
 ## ۳. گذاشتن کلید در Worker
 
 **Settings** ← **Variables and Secrets** ← **Add**:
