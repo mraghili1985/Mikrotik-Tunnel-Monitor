@@ -5,7 +5,7 @@
 {
   "name": "mikrotik-tunnel-monitor",
   "main": "telegram-relay-worker.js",
-  "compatibility_date": "2026-12-01",
+  "compatibility_date": "2025-01-01",
   "workers_dev": false,
   "keep_vars": true
 }
