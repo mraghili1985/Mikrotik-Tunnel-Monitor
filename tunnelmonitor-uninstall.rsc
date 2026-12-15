@@ -32,7 +32,7 @@
 /ip route remove [find where routing-table="tm-tg"]
 :do {/ipv6 route remove [find where routing-table="tm-tg"]} on-error={}
 :do {/routing table remove [find where name="tm-tg"]} on-error={}
-:foreach n in={"tmToken";"tmChat";"tmName";"tmPubIp";"tmPub";"tmSkip";"tmPeer";"tmNetIp";"tmTgVia";"tmFailN";"tmUpN";"tmRestart";"tmMaxRs";"tmReportAt";"tmKuma";"tmDry";"tmDebug";"tmBusy";"tmBoot";"tmSt";"tmPend";"tmCnt";"tmPendT";"tmSince";"tmWhy";"tmRs";"tmRsT";"tmCapP";"tmCapN";"tmCapT";"tmSkipT";"tmTables";"tmMode";"tmSrv";"tmExtra";"tmCpuMax";"tmTempMax";"tmUsrDrop";"tmLoginN";"tmCfgIgnore";"tmX";"tmTraf";"tmSrvMap";"tmOvpn";"tmOff";"tmTgRelay";"tmTgKey";"tmKick";"tmKicked";"tmQ";"tmRepN";"tmRepT";"tmRepAt";"tmFails";"kumaPush"} do={
+:foreach n in={"tmToken";"tmChat";"tmName";"tmPubIp";"tmPub";"tmSkip";"tmPeer";"tmNetIp";"tmTgVia";"tmFailN";"tmUpN";"tmRestart";"tmMaxRs";"tmReportAt";"tmKuma";"tmDry";"tmDebug";"tmBusy";"tmBoot";"tmSt";"tmPend";"tmCnt";"tmPendT";"tmSince";"tmWhy";"tmRs";"tmRsT";"tmCapP";"tmCapN";"tmCapT";"tmSkipT";"tmTables";"tmMode";"tmSrv";"tmExtra";"tmBakUrl";"tmBakUser";"tmBakPass";"tmBakUrl2";"tmBakUser2";"tmBakPass2";"tmBakKey";"tmBakExp";"tmBakAt";"tmCpuMax";"tmTempMax";"tmUsrDrop";"tmLoginN";"tmCfgIgnore";"tmX";"tmTraf";"tmSrvMap";"tmOvpn";"tmOff";"tmTgRelay";"tmTgKey";"tmKick";"tmKicked";"tmQ";"tmSending";"tmRepN";"tmRepT";"tmRepAt";"tmFails";"kumaPush"} do={
   /system script environment remove [find where name=$n]
 }
 :put "[TunnelMonitor] removed."

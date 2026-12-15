@@ -57,6 +57,13 @@
 #   :global tmUsrDrop  50              alert when online users drop this % in 5 min
 #   :global tmLoginN   20              failed logins in 5 min before alert
 #   :global tmCfgIgnore "admin2"       users whose logins/changes are not reported
+#   :global tmBakUrl   "ftp://ftp.example.com/mikrotik"  daily backup target
+#                                      (ftp:// or sftp://); "" = no backup
+#   :global tmBakUser  "user"  /  :global tmBakPass "password"
+#   :global tmBakUrl2  ... tmBakUser2 / tmBakPass2   optional second target
+#   :global tmBakKey   "secret"        password of the binary backup file
+#   :global tmBakExp   "yes"           also upload /export (no passwords)
+#   :global tmBakAt    "03:30:00"      backup time
 #   :global tmFailN    3               failed checks (minutes) before alert
 #   :global tmUpN      2               good checks before "back up"
 #   :global tmRestart  "down"          down | all | no
@@ -75,6 +82,15 @@
 :global tmMode
 :global tmSrv
 :global tmSrvMap
+:global tmBakUrl
+:global tmBakUser
+:global tmBakPass
+:global tmBakUrl2
+:global tmBakUser2
+:global tmBakPass2
+:global tmBakKey
+:global tmBakExp
+:global tmBakAt
 :global tmExtra
 :global tmCpuMax
 :global tmTempMax
@@ -121,6 +137,10 @@
 :local srv "no"
 :if ($mode = "advanced") do={:set srv "ovpn,l2tp,sstp,pptp,ikev2"; :if ([:len $tmSrv] > 0) do={:set srv $tmSrv}}
 :if ([:len $tmTgRelay] > 0 && [:pick $tmTgRelay ([:len $tmTgRelay] - 1)] = "/") do={:set tmTgRelay [:pick $tmTgRelay 0 ([:len $tmTgRelay] - 1)]}
+:local bakAt "03:30:00"
+:if ([:len $tmBakAt] > 0) do={:set bakAt $tmBakAt}
+:local bakExp "yes"
+:if ([:len $tmBakExp] > 0) do={:set bakExp $tmBakExp}
 :local extra "yes"
 :if ([:len $tmExtra] > 0) do={:set extra $tmExtra}
 :local tables "yes"
@@ -247,7 +267,7 @@
 # Settings (reloaded after every reboot)
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing scripts..."
-/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmMode \"" . $mode . "\"; :global tmSrv \"" . $srv . "\"; :global tmExtra \"" . $extra . "\"; :global tmCpuMax \"" . $tmCpuMax . "\"; :global tmTempMax \"" . $tmTempMax . "\"; :global tmUsrDrop \"" . $tmUsrDrop . "\"; :global tmLoginN \"" . $tmLoginN . "\"; :global tmCfgIgnore \"" . $tmCfgIgnore . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
+/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmMode \"" . $mode . "\"; :global tmSrv \"" . $srv . "\"; :global tmExtra \"" . $extra . "\"; :global tmBakUrl \"" . $tmBakUrl . "\"; :global tmBakUser \"" . $tmBakUser . "\"; :global tmBakPass \"" . $tmBakPass . "\"; :global tmBakUrl2 \"" . $tmBakUrl2 . "\"; :global tmBakUser2 \"" . $tmBakUser2 . "\"; :global tmBakPass2 \"" . $tmBakPass2 . "\"; :global tmBakKey \"" . $tmBakKey . "\"; :global tmBakExp \"" . $bakExp . "\"; :global tmCpuMax \"" . $tmCpuMax . "\"; :global tmTempMax \"" . $tmTempMax . "\"; :global tmUsrDrop \"" . $tmUsrDrop . "\"; :global tmLoginN \"" . $tmLoginN . "\"; :global tmCfgIgnore \"" . $tmCfgIgnore . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
 /system script add name=TunnelMonitorLearn policy=read,write,policy,test comment="TunnelMonitor: tunnels that answer ping" source=":global tmCapP \",\"; :global tmCapN \",\"; :global tmCapT \",\"; :global tmOff \",\""
 
 # ---------------------------------------------------------------------
@@ -260,7 +280,13 @@
   :global tmDry
   :global tmTgRelay
   :global tmTgKey
-  :if ([:typeof $tmQ] = "array" && [:len $tmQ] > 0) do={
+  :global tmSending
+  # one sender at a time (main, health, backup and report all call this)
+  :local now [:tonum [/system resource get uptime]]
+  :local go true
+  :if (([:typeof $tmSending] = "num") && ($tmSending > 0) && (($now - $tmSending) < 180)) do={:set go false}
+  :if ($go) do={:set tmSending $now}
+  :if (($go) && ([:typeof $tmQ] = "array") && ([:len $tmQ] > 0)) do={
     :local keep [:toarray ""]
     :local bad false
     :local dirOk true
@@ -272,24 +298,40 @@
         :if ($bad) do={
           :set keep ($keep, $m)
         } else={
-          :local j ("{\"chat_id\":\"" . $tmChat . "\",\"text\":\"" . $m . "\",\"disable_web_page_preview\":true}")
+          # a double quote would break the JSON
+          :local t ""
+          :for i from=0 to=([:len $m] - 1) do={
+            :local ch [:pick $m $i]
+            :if ($ch = "\"") do={:set t ($t . "'")} else={:set t ($t . $ch)}
+          }
+          :local j ("{\"chat_id\":\"" . $tmChat . "\",\"text\":\"" . $t . "\",\"disable_web_page_preview\":true}")
           :local sent false
+          :local reject false
           :if ($dirOk) do={
-            :do {
+            :onerror e in={
               /tool fetch url=("https://api.telegram.org/bot" . $tmToken . "/sendMessage") http-method=post http-header-field="Content-Type: application/json" http-data=$j output=none
               :set sent true
-            } on-error={:set dirOk false}
+            } do={
+              :if ([:typeof [:find $e "400"]] = "num") do={:set reject true} else={:set dirOk false}
+            }
           }
-          :if (!$sent && [:len $tmTgRelay] > 0) do={
-            :do {
+          :if (!$sent && !$reject && [:len $tmTgRelay] > 0) do={
+            :onerror e in={
               /tool fetch url=($tmTgRelay . "/bot" . $tmToken . "/sendMessage") http-method=post http-header-field=("Content-Type: application/json,X-Relay-Key: " . $tmTgKey) http-data=$j output=none
               :set sent true
               :set relayUsed true
-            } on-error={}
+            } do={
+              :if ([:typeof [:find $e "400"]] = "num") do={:set reject true}
+            }
           }
-          :if (!$sent) do={
-            :set bad true
-            :set keep ($keep, $m)
+          :if ($reject) do={
+            # Telegram refused this message (400): drop it so it does not block the queue
+            :log warning ("[TunnelMonitor] Telegram rejected a message (400), dropped: " . [:pick $m 0 80])
+          } else={
+            :if (!$sent) do={
+              :set bad true
+              :set keep ($keep, $m)
+            }
           }
         }
       }
@@ -299,6 +341,7 @@
     :if ($relayUsed) do={:log info "[TunnelMonitor] Telegram sent via Cloudflare relay"}
     :if ($bad) do={:log warning ("[TunnelMonitor] Telegram unreachable, " . [:len $keep] . " message(s) queued")}
   }
+  :if ($go) do={:set tmSending 0}
 }
 
 # ---------------------------------------------------------------------
@@ -1136,6 +1179,87 @@
 }
 
 # ---------------------------------------------------------------------
+# Daily backup: encrypted binary backup + export (no passwords) uploaded
+# to one or two FTP/SFTP servers; one file per day of month (31 kept)
+# ---------------------------------------------------------------------
+/system script add name=TunnelMonitorBackup policy=read,write,policy,test,sensitive source={
+  :global tmQ
+  :global tmName
+  :global tmPub
+  :global tmBakUrl
+  :global tmBakUser
+  :global tmBakPass
+  :global tmBakUrl2
+  :global tmBakUser2
+  :global tmBakPass2
+  :global tmBakKey
+  :global tmBakExp
+  :if ([:typeof $tmQ] != "array") do={:set tmQ [:toarray ""]}
+  :local who $tmName
+  :if ([:len $who] = 0) do={:set who [/system identity get name]}
+  :local pre ("[" . $who)
+  :if ([:len $tmPub] > 0) do={:set pre ($pre . " | " . $tmPub)}
+  :set pre ($pre . "] ")
+  # file name: <identity>-<day of month>
+  :local base ""
+  :local id [/system identity get name]
+  :for i from=0 to=([:len $id] - 1) do={
+    :local ch [:pick $id $i]
+    :if (($ch = " ") || ($ch = "/") || ($ch = "\\") || ($ch = ":")) do={:set base ($base . "-")} else={:set base ($base . $ch)}
+  }
+  :local d [/system clock get date]
+  :local day ""
+  :if ([:pick $d 4] = "-") do={:set day [:pick $d 8 10]} else={:set day [:pick $d 4 6]}
+  :set base ($base . "-" . $day)
+  :foreach f in=[/file find where name~"^tm-bak"] do={/file remove $f}
+  :if ([:len $tmBakKey] > 0) do={
+    /system backup save name=tm-bak password=$tmBakKey
+  } else={
+    /system backup save name=tm-bak dont-encrypt=yes
+  }
+  :local files {"tm-bak.backup"=($base . ".backup")}
+  :if ($tmBakExp != "no") do={
+    /export file=tm-bak-exp
+    :set ($files->"tm-bak-exp.rsc") ($base . ".rsc")
+  }
+  :delay 5s
+  :local size 0
+  :do {:set size ([/file get [find where name="tm-bak.backup"] size] / 1024)} on-error={}
+  :local res ""
+  :local bad false
+  :local targets [:toarray ""]
+  :if ([:len $tmBakUrl] > 0) do={:set targets ($targets, {{$tmBakUrl; $tmBakUser; $tmBakPass}})}
+  :if ([:len $tmBakUrl2] > 0) do={:set targets ($targets, {{$tmBakUrl2; $tmBakUser2; $tmBakPass2}})}
+  :foreach t in=$targets do={
+    :local url ($t->0)
+    :if ([:typeof [:find $url "://"]] != "num") do={:set url ("ftp://" . $url)}
+    :if ([:pick $url ([:len $url] - 1)] != "/") do={:set url ($url . "/")}
+    :local host [:pick $url ([:find $url "//"] + 2) [:len $url]]
+    :set host [:pick $host 0 [:find $host "/"]]
+    :local ok true
+    :foreach src,dst in=$files do={
+      :onerror e in={
+        /tool fetch upload=yes url=($url . $dst) src-path=$src user=($t->1) password=($t->2)
+      } do={
+        :set ok false
+        :log warning ("[TunnelMonitor] backup upload to " . $host . " failed: " . $e)
+      }
+    }
+    :if ($ok) do={:set res ($res . "\\n✅ " . $host)} else={:set res ($res . "\\n❌ " . $host); :set bad true}
+  }
+  :foreach f in=[/file find where name~"^tm-bak"] do={/file remove $f}
+  :if ([:len $targets] = 0) do={:set res "\\n❌ مقصدی تنظیم نشده (tmBakUrl)"; :set bad true}
+  :local enc "رمزدار"
+  :if ([:len $tmBakKey] = 0) do={:set enc "بدون رمز!"}
+  :if ($bad) do={
+    :set tmQ ($tmQ, ($pre . "⚠️ بکاپ روزانه کامل آپلود نشد (" . $base . "):" . $res))
+  } else={
+    :set tmQ ($tmQ, ($pre . "💾 بکاپ روزانه آپلود شد: " . $base . " (" . $size . " KB، " . $enc . ")" . $res))
+  }
+  :if ([:len [/system script find where name="TunnelMonitorSend"]] > 0) do={/system script run TunnelMonitorSend}
+}
+
+# ---------------------------------------------------------------------
 # Schedulers
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing schedulers..."
@@ -1227,6 +1351,16 @@
   }
 }
 :if ($extra != "no") do={:set msg ($msg . "\\n\\nهشدارهای سلامت (هر ۵ دقیقه): CPU، حافظه، دیسک، دما، افت کاربران، RADIUS، ورود و تغییر تنظیمات")}
+:if ([:len $tmBakUrl] > 0) do={
+  :local bh $tmBakUrl
+  :local bp [:find $bh "://"]
+  :if ([:typeof $bp] = "num") do={:set bh [:pick $bh ($bp + 3) [:len $bh]]}
+  :local bs [:find $bh "/"]
+  :if ([:typeof $bs] = "num") do={:set bh [:pick $bh 0 $bs]}
+  :if ([:len $tmBakUrl2] > 0) do={:set bh ($bh . " + دومی")}
+  :set msg ($msg . "\\n\\nبکاپ روزانه ساعت " . $bakAt . " به: " . $bh)
+  :if ([:len $tmBakKey] = 0) do={:set msg ($msg . " (بدون رمز! tmBakKey را تنظیم کنید)")}
+}
 :if ([:len $tmTgRelay] > 0) do={:set msg ($msg . "\\n\\nرلهٔ تلگرام: فعال")}
 :set msg ($msg . "\\n\\nمسیر تلگرام: " . $tgInfo)
 :set tmQ ($tmQ, $msg)
@@ -1239,6 +1373,9 @@
 }
 
 /system scheduler add name=TunnelMonitorSched start-time=startup interval=1m policy=read,write,policy,test,sensitive comment="TunnelMonitor: check tunnels" on-event="/system script run TunnelMonitor"
+:if ([:len $tmBakUrl] > 0) do={
+  /system scheduler add name=TunnelMonitorBackupSched start-time=$bakAt interval=1d policy=read,write,policy,test,sensitive comment="TunnelMonitor: daily backup" on-event="/system script run TunnelMonitorBackup"
+}
 :if ($extra != "no") do={
   /system scheduler add name=TunnelMonitorExtraSched start-time=startup interval=5m policy=read,write,policy,test,sensitive comment="TunnelMonitor: health alerts" on-event="/system script run TunnelMonitorExtra"
 }
