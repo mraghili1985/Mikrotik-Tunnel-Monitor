@@ -46,6 +46,21 @@
 
 ## 🚀 نصب
 
+### روش ۱: مستقیم از GitHub (پیشنهادی)
+
+در ترمینال روتر (token و chat id خودتان را بگذارید):
+
+```routeros
+:global tmToken "123456:ABC-DEF..."
+:global tmChat "-1001234567890"
+/tool fetch url="https://raw.githubusercontent.com/mraghili1985/Mikrotik-Tunnel-Monitor/main/tunnelmonitor-install.rsc" dst-path=tunnelmonitor-install.rsc; :delay 2s; /import tunnelmonitor-install.rsc; /file remove tunnelmonitor-install.rsc
+```
+
+> GitHub raw از داخل ایران معمولاً بدون VPN باز می‌شود. اگر fetch خطا داد، از روش ۲ استفاده کنید.
+> تنظیمات اختیاری (جدول پایین) را هم قبل از خط fetch ست کنید.
+
+### روش ۲: آپلود فایل
+
 فایل `tunnelmonitor-install.rsc` را روی روتر آپلود کنید (WinBox → Files) و در ترمینال:
 
 ```routeros
@@ -134,8 +149,10 @@
 ## 🗑 حذف
 
 ```routeros
-/import tunnelmonitor-uninstall.rsc
+/tool fetch url="https://raw.githubusercontent.com/mraghili1985/Mikrotik-Tunnel-Monitor/main/tunnelmonitor-uninstall.rsc" dst-path=tunnelmonitor-uninstall.rsc; :delay 2s; /import tunnelmonitor-uninstall.rsc; /file remove tunnelmonitor-uninstall.rsc
 ```
+
+(یا فایل `tunnelmonitor-uninstall.rsc` را آپلود و `/import tunnelmonitor-uninstall.rsc` کنید.)
 
 همه‌ی اسکریپت‌ها، schedulerها، routeها، قوانین فایروال و متغیرهای نسخه‌ی ۱ و ۲ پاک می‌شوند.
 
