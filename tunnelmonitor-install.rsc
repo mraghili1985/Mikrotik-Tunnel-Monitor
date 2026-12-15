@@ -39,6 +39,12 @@
 #   :global tmNetIp    "1.1.1.1,8.8.8.8,9.9.9.9"  internet check targets; alert only
 #                                      when none answers ("" = off)
 #   :global tmTgVia    "auto"          auto | no | "gre-a,gre-b"
+#   :global tmTgRelay  "https://tg.example.com"  Cloudflare Worker relay, used
+#                                      when Telegram fails through tunnels
+#   :global tmTgKey    "long-random-text"  the relay's RELAY_KEY secret
+#   :global tmKick     "no"            disconnect users of a table that has no
+#                                      route: no | yes (l2tp,sstp,pptp,ikev2)
+#                                      | list, e.g. "l2tp,ikev2"
 #   :global tmFailN    3               failed checks (minutes) before alert
 #   :global tmUpN      2               good checks before "back up"
 #   :global tmRestart  "down"          down | all | no
@@ -56,6 +62,10 @@
 :global tmTables
 :global tmOvpn
 :global tmOff
+:global tmTgRelay
+:global tmTgKey
+:global tmKick
+:global tmKicked
 :global tmPeer
 :global tmNetIp
 :global tmTgVia
@@ -90,6 +100,10 @@
 :if ([:len $tmTgVia] > 0) do={:set via $tmTgVia}
 :local ovpn "yes"
 :if ([:len $tmOvpn] > 0) do={:set ovpn $tmOvpn}
+:if ([:len $tmTgRelay] > 0 && [:pick $tmTgRelay ([:len $tmTgRelay] - 1)] = "/") do={:set tmTgRelay [:pick $tmTgRelay 0 ([:len $tmTgRelay] - 1)]}
+:local kick "no"
+:if ([:len $tmKick] > 0) do={:set kick $tmKick}
+:if ($kick = "yes") do={:set kick "l2tp,sstp,pptp,ikev2"}
 :local tables "yes"
 :if ([:len $tmTables] > 0) do={:set tables $tmTables}
 :local repAt "09:00:00"
@@ -198,7 +212,7 @@
 # Settings (reloaded after every reboot)
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing scripts..."
-/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmOvpn \"" . $ovpn . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
+/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmOvpn \"" . $ovpn . "\"; :global tmKick \"" . $kick . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
 /system script add name=TunnelMonitorLearn policy=read,write,policy,test comment="TunnelMonitor: tunnels that answer ping" source=":global tmCapP \",\"; :global tmCapN \",\"; :global tmCapT \",\"; :global tmOff \",\""
 
 # ---------------------------------------------------------------------
@@ -209,9 +223,13 @@
   :global tmToken
   :global tmChat
   :global tmDry
+  :global tmTgRelay
+  :global tmTgKey
   :if ([:typeof $tmQ] = "array" && [:len $tmQ] > 0) do={
     :local keep [:toarray ""]
     :local bad false
+    :local dirOk true
+    :local relayUsed false
     :foreach m in=$tmQ do={
       :if ($tmDry = true || [:len $tmToken] = 0) do={
         :put ("[TG] " . $m)
@@ -220,9 +238,21 @@
           :set keep ($keep, $m)
         } else={
           :local j ("{\"chat_id\":\"" . $tmChat . "\",\"text\":\"" . $m . "\",\"disable_web_page_preview\":true}")
-          :do {
-            /tool fetch url=("https://api.telegram.org/bot" . $tmToken . "/sendMessage") http-method=post http-header-field="Content-Type: application/json" http-data=$j output=none
-          } on-error={
+          :local sent false
+          :if ($dirOk) do={
+            :do {
+              /tool fetch url=("https://api.telegram.org/bot" . $tmToken . "/sendMessage") http-method=post http-header-field="Content-Type: application/json" http-data=$j output=none
+              :set sent true
+            } on-error={:set dirOk false}
+          }
+          :if (!$sent && [:len $tmTgRelay] > 0) do={
+            :do {
+              /tool fetch url=($tmTgRelay . "/bot" . $tmToken . "/sendMessage") http-method=post http-header-field=("Content-Type: application/json,X-Relay-Key: " . $tmTgKey) http-data=$j output=none
+              :set sent true
+              :set relayUsed true
+            } on-error={}
+          }
+          :if (!$sent) do={
             :set bad true
             :set keep ($keep, $m)
           }
@@ -231,6 +261,7 @@
     }
     :while ([:len $keep] > 30) do={:set keep [:pick $keep 1 [:len $keep]]}
     :set tmQ $keep
+    :if ($relayUsed) do={:log info "[TunnelMonitor] Telegram sent via Cloudflare relay"}
     :if ($bad) do={:log warning ("[TunnelMonitor] Telegram unreachable, " . [:len $keep] . " message(s) queued")}
   }
 }
@@ -643,6 +674,65 @@
     }
   }
 
+  :global tmKick
+  :global tmKicked
+  :if ([:typeof $tmKicked] != "str") do={:set tmKicked ","}
+  :if ([:len $tmKick] > 0 && $tmKick != "no") do={
+    :local svcA [:toarray $tmKick]
+    :local kc [:toarray ""]
+    :foreach r in=[/ip firewall mangle find where chain=prerouting action=mark-routing !disabled src-address~"/"] do={
+      :local tb [/ip firewall mangle get $r new-routing-mark]
+      :if (($tmSt->("table:" . $tb)) = "link") do={
+        :local net [/ip firewall mangle get $r src-address]
+        :local n 0
+        :if ([:typeof ($kc->$tb)] = "num") do={:set n ($kc->$tb)}
+        :foreach sv in=$svcA do={
+          :if ($sv = "ikev2") do={
+            :do {
+              :foreach a in=[/ip ipsec active-peers find] do={
+                :do {
+                  :local da [:tostr [/ip ipsec active-peers get $a dynamic-address]]
+                  :if ([:len $da] > 0 && ([:toip $da] in $net)) do={
+                    :if ($tmDry = true) do={:put ("[dry] would kick ikev2 " . $da)} else={/ip ipsec active-peers remove $a}
+                    :set n ($n + 1)
+                  }
+                } on-error={}
+              }
+            } on-error={}
+          } else={
+            :foreach a in=[/ppp active find where service=$sv] do={
+              :do {
+                :local ad [:tostr [/ppp active get $a address]]
+                :if ([:len $ad] > 0 && ([:toip $ad] in $net)) do={
+                  :if ($tmDry = true) do={:put ("[dry] would kick " . $sv . " " . [/ppp active get $a name])} else={/ppp active remove $a}
+                  :set n ($n + 1)
+                }
+              } on-error={}
+            }
+          }
+        }
+        :set ($kc->$tb) $n
+      }
+    }
+    :foreach tb,n in=$kc do={
+      :if ([:typeof [:find $tmKicked ("," . $tb . ",")]] != "num") do={
+        :set tmKicked ($tmKicked . $tb . ",")
+        :set tmQ ($tmQ, ($pre . "🚫 کاربران " . $tmKick . " جدول " . $tb . " قطع شدند (" . $n . " اتصال)\\nتا برگشت جدول، هر کاربری از این جدول وصل شود قطع می‌شود تا به روتر دیگری برود"))
+        :log warning ("[TunnelMonitor] kicked " . $n . " user(s) of table " . $tb)
+      } else={
+        :if ($n > 0) do={:log info ("[TunnelMonitor] kicked " . $n . " more user(s) of table " . $tb)}
+      }
+    }
+  }
+  :foreach tb in=[:toarray $tmKicked] do={
+    :if ([:len $tb] > 0 && ($tmSt->("table:" . $tb)) != "link") do={
+      :local p [:find $tmKicked ("," . $tb . ",")]
+      :set tmKicked ([:pick $tmKicked 0 $p] . "," . [:pick $tmKicked ($p + [:len $tb] + 2) [:len $tmKicked]])
+      :set tmQ ($tmQ, ($pre . "↩️ جدول " . $tb . ": کاربران دوباره می‌توانند به این روتر وصل شوند"))
+      :log info ("[TunnelMonitor] table " . $tb . " back, users no longer kicked")
+    }
+  }
+
   :local keepSt [:toarray ""]
   :foreach k,v in=$tmSt do={:if ([:len ($rc->$k)] > 0) do={:set ($keepSt->$k) $v}}
   :set tmSt $keepSt
@@ -825,6 +915,8 @@
   }
   :if ([:len $ov] > 0) do={:set msg ($msg . "\\n\\nسرورهای OVPN (با قطع جدول، موقتاً غیرفعال می‌شوند): " . $ov)}
 }
+:if ($kick != "no") do={:set msg ($msg . "\\n\\nقطع کاربران جدولِ قطع: " . $kick)}
+:if ([:len $tmTgRelay] > 0) do={:set msg ($msg . "\\n\\nرلهٔ تلگرام: فعال")}
 :set msg ($msg . "\\n\\nمسیر تلگرام: " . $tgInfo)
 :set tmQ ($tmQ, $msg)
 # the new Telegram route may need a few seconds (check-gateway) - retry
