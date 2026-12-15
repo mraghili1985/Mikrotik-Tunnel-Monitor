@@ -17,9 +17,12 @@
 #   route any more (its kill-switch blackhole is active), its users are
 #   offline - one alert per table. Tables that never had a working route
 #   are ignored.
-# - OVPN servers: while the routing table their users go to has no
-#   route, the server is disabled (users move to other routers) and
-#   enabled again when the table is back.
+# - Two modes (tmMode):
+#   monitor  (default) alerts only; users are never touched.
+#   advanced also takes users of a table with no route out of service:
+#            its OVPN servers are disabled until the table is back, and
+#            its L2TP/SSTP/PPTP/IKEv2 users are disconnected so their
+#            clients move to another router.
 # - Reboot notice, daily report, optional Uptime Kuma heartbeat.
 #
 # INSTALL (in the router terminal):
@@ -33,8 +36,8 @@
 #   :global tmSkip     "wg-x,gre-y"    tunnels to ignore
 #   :global tmTables   "yes"           watch routing tables (blackhole) - "no" = off
 #   :global tmSkipT    "to-x,to-y"     routing tables to ignore
-#   :global tmOvpn     "yes"           disable an OVPN server while its table
-#                                      has no route, enable it again after
+#   :global tmMode     "monitor"       monitor | advanced
+#   :global tmOvpn     "yes"           advanced only: "no" = keep OVPN servers on
 #   :global tmPeer     "l2tp-a=10.1.1.1,gre-b=10.2.2.1"  ping targets
 #   :global tmNetIp    "1.1.1.1,8.8.8.8,9.9.9.9"  internet check targets; alert only
 #                                      when none answers ("" = off)
@@ -42,9 +45,9 @@
 #   :global tmTgRelay  "https://tg.example.com"  Cloudflare Worker relay, used
 #                                      when Telegram fails through tunnels
 #   :global tmTgKey    "long-random-text"  the relay's RELAY_KEY secret
-#   :global tmKick     "no"            disconnect users of a table that has no
-#                                      route: no | yes (l2tp,sstp,pptp,ikev2)
-#                                      | list, e.g. "l2tp,ikev2"
+#   :global tmKick     "yes"           advanced only: users to disconnect:
+#                                      yes (l2tp,sstp,pptp,ikev2) | no | list,
+#                                      e.g. "l2tp,ikev2"
 #   :global tmFailN    3               failed checks (minutes) before alert
 #   :global tmUpN      2               good checks before "back up"
 #   :global tmRestart  "down"          down | all | no
@@ -60,6 +63,7 @@
 :global tmSkip
 :global tmSkipT
 :global tmTables
+:global tmMode
 :global tmOvpn
 :global tmOff
 :global tmTgRelay
@@ -98,11 +102,16 @@
 :if ([:typeof $tmNetIp] = "str" && $tmNetIp != "1.1.1.1") do={:set netIp $tmNetIp}
 :local via "auto"
 :if ([:len $tmTgVia] > 0) do={:set via $tmTgVia}
-:local ovpn "yes"
-:if ([:len $tmOvpn] > 0) do={:set ovpn $tmOvpn}
+# upgrading from a version without modes: its tmOvpn/tmKick were defaults, not choices
+:local oldCfg [/system script find where name="TunnelMonitorConfig"]
+:if ([:len $oldCfg] > 0 && [:typeof [:find [/system script get ($oldCfg->0) source] "tmMode"]] != "num") do={:set tmOvpn ""; :set tmKick ""}
+:local mode "monitor"
+:if ($tmMode = "advanced") do={:set mode "advanced"}
+:local ovpn "no"
+:if ($mode = "advanced") do={:set ovpn "yes"; :if ([:len $tmOvpn] > 0) do={:set ovpn $tmOvpn}}
 :if ([:len $tmTgRelay] > 0 && [:pick $tmTgRelay ([:len $tmTgRelay] - 1)] = "/") do={:set tmTgRelay [:pick $tmTgRelay 0 ([:len $tmTgRelay] - 1)]}
 :local kick "no"
-:if ([:len $tmKick] > 0) do={:set kick $tmKick}
+:if ($mode = "advanced") do={:set kick "yes"; :if ([:len $tmKick] > 0) do={:set kick $tmKick}}
 :if ($kick = "yes") do={:set kick "l2tp,sstp,pptp,ikev2"}
 :local tables "yes"
 :if ([:len $tmTables] > 0) do={:set tables $tmTables}
@@ -212,7 +221,7 @@
 # Settings (reloaded after every reboot)
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing scripts..."
-/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmOvpn \"" . $ovpn . "\"; :global tmKick \"" . $kick . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
+/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmMode \"" . $mode . "\"; :global tmOvpn \"" . $ovpn . "\"; :global tmKick \"" . $kick . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
 /system script add name=TunnelMonitorLearn policy=read,write,policy,test comment="TunnelMonitor: tunnels that answer ping" source=":global tmCapP \",\"; :global tmCapN \",\"; :global tmCapT \",\"; :global tmOff \",\""
 
 # ---------------------------------------------------------------------
@@ -891,7 +900,9 @@
   }
   }
 }
-:local msg ("[" . $who . "] ✅ مانیتور تانل نصب شد\\nتعداد تانل: " . $cnt)
+:local modeFa "مانیتور (فقط هشدار)"
+:if ($mode = "advanced") do={:set modeFa "پیشرفته (خارج کردن کاربران جدولِ قطع)"}
+:local msg ("[" . $who . "] ✅ مانیتور تانل نصب شد\\nحالت: " . $modeFa . "\\nتعداد تانل: " . $cnt)
 :if ([:len $full] > 0) do={:set msg ($msg . "\\n\\nپینگ + اینترنت: " . $full)}
 :if ([:len $pingOnly] > 0) do={:set msg ($msg . "\\n\\nفقط پینگ: " . $pingOnly)}
 :if ([:len $runOnly] > 0) do={:set msg ($msg . "\\n\\nبدون پاسخ پینگ (فقط وضعیت running): " . $runOnly)}
