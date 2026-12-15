@@ -23,7 +23,7 @@
 ### روش دوم: ساخت از روی همین ریپو (Git)
 
 1. **Workers & Pages** ← **Create** ← **Import a repository** ← ریپوی `Mikrotik-Tunnel-Monitor`.
-2. **Project name:** `tg-relay` (باید با `name` در [`wrangler.jsonc`](wrangler.jsonc) یکی باشد).
+2. **Project name:** `mikrotik-tunnel-monitor` (باید با `name` در [`wrangler.jsonc`](wrangler.jsonc) یکی باشد).
 3. **Advanced settings** ← **Root directory / Path:** `cloudflare`
 4. **Build command:** خالی. **Deploy command:** `npx wrangler deploy` (پیش‌فرض).
 5. **Create and deploy**. از این به بعد هر push به `main`، Worker را خودکار به‌روز می‌کند.

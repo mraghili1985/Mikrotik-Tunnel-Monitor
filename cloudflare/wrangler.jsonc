@@ -3,7 +3,7 @@
 // "name" must be the same as the Worker's name in the dashboard.
 // The RELAY_KEY secret is set in the dashboard and kept on every deploy.
 {
-  "name": "tg-relay",
+  "name": "mikrotik-tunnel-monitor",
   "main": "telegram-relay-worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
