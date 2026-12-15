@@ -31,7 +31,8 @@
 #   :global tmTables   "yes"           watch routing tables (blackhole) - "no" = off
 #   :global tmSkipT    "to-x,to-y"     routing tables to ignore
 #   :global tmPeer     "l2tp-a=10.1.1.1,gre-b=10.2.2.1"  ping targets
-#   :global tmNetIp    "1.1.1.1"       internet check target ("" = off)
+#   :global tmNetIp    "1.1.1.1,8.8.8.8,9.9.9.9"  internet check targets; alert only
+#                                      when none answers ("" = off)
 #   :global tmTgVia    "auto"          auto | no | "gre-a,gre-b"
 #   :global tmFailN    3               failed checks (minutes) before alert
 #   :global tmUpN      2               good checks before "back up"
@@ -76,8 +77,8 @@
 :if ([:typeof [:tonum $tmMaxRs]] = "num") do={:set maxRs [:tonum $tmMaxRs]}
 :local pol "down"
 :if ([:len $tmRestart] > 0) do={:set pol $tmRestart}
-:local netIp "1.1.1.1"
-:if ([:typeof $tmNetIp] = "str") do={:set netIp $tmNetIp}
+:local netIp "1.1.1.1,8.8.8.8,9.9.9.9"
+:if ([:typeof $tmNetIp] = "str" && $tmNetIp != "1.1.1.1") do={:set netIp $tmNetIp}
 :local via "auto"
 :if ([:len $tmTgVia] > 0) do={:set via $tmTgVia}
 :local tables "yes"
@@ -272,8 +273,11 @@
   :if ([:typeof [:tonum $tmMaxRs]] = "num") do={:set maxRs [:tonum $tmMaxRs]}
   :local pol "down"
   :if ([:len $tmRestart] > 0) do={:set pol $tmRestart}
-  :local netIp "1.1.1.1"
+  :local netIp "1.1.1.1,8.8.8.8,9.9.9.9"
   :if ([:typeof $tmNetIp] = "str") do={:set netIp $tmNetIp}
+  :local netList [:toarray $netIp]
+  :local net1 ""
+  :if ([:len $netList] > 0) do={:set net1 [:tostr ($netList->0)]}
 
   :if ([:typeof $tmSt] != "array") do={:set tmSt [:toarray ""]}
   :if ([:typeof $tmPend] != "array") do={:set tmPend [:toarray ""]}
@@ -400,7 +404,7 @@
           :if ([:len $tgt] = 0 && [:len [:tostr [/ip arp get $e mac-address]]] > 0) do={:set tgt [:tostr [/ip arp get $e address]]}
         }
       }
-      :if ([:len $tgt] = 0 && $ty = "wg" && [:len $netIp] > 0) do={:set tgt $netIp}
+      :if ([:len $tgt] = 0 && $ty = "wg" && [:len $net1] > 0) do={:set tgt $net1}
 
       :local c "ok"
       :local why ""
@@ -425,16 +429,18 @@
               :set why ("پینگ " . $tgt . " بی‌پاسخ است")
             }
           }
-          :if ($c = "ok" && $r > 0 && [:len $netIp] > 0 && $tgt != $netIp && [:typeof [:find $netTypes $ty]] = "num") do={
+          :if ($c = "ok" && $r > 0 && [:len $netList] > 0 && $tgt != $net1 && [:typeof [:find $netTypes $ty]] = "num") do={
             :local n 0
-            :do {:set n [/ping $netIp interface=$nm count=3 interval=250ms]} on-error={}
+            :foreach ni in=$netList do={
+              :if ($n = 0) do={:do {:set n [/ping $ni interface=$nm count=3 interval=250ms]} on-error={}}
+            }
             :set nr $n
             :if ($n > 0) do={
               :if ([:typeof [:find $tmCapN $key]] != "num") do={:set tmCapN ($tmCapN . $nm . ","); :set dirty true}
             } else={
               :if ([:typeof [:find $tmCapN $key]] = "num") do={
                 :set c "net"
-                :set why ("پینگ " . $netIp . " از داخل تانل بی‌پاسخ است")
+                :set why ("هیچ‌کدام از " . $netIp . " از داخل تانل جواب نمی‌دهند")
               }
             }
           }
