@@ -1,10 +1,10 @@
-// Cloudflare Workers Builds (Git) config for the Telegram relay.
-// In the dashboard set: Build > Root directory = cloudflare
+// Cloudflare Workers Builds (Git) config for the Telegram relay
+// (code and guide: cloudflare/). Root directory in the dashboard: /
 // "name" must be the same as the Worker's name in the dashboard.
 // The RELAY_KEY secret is set in the dashboard and kept on every deploy.
 {
   "name": "mikrotik-tunnel-monitor",
-  "main": "telegram-relay-worker.js",
+  "main": "cloudflare/telegram-relay-worker.js",
   "compatibility_date": "2025-01-01",
   "workers_dev": false,
   "keep_vars": true

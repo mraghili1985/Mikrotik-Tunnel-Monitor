@@ -23,12 +23,12 @@
 ### روش دوم: ساخت از روی همین ریپو (Git)
 
 1. **Workers & Pages** ← **Create** ← **Import a repository** ← ریپوی `Mikrotik-Tunnel-Monitor`.
-2. **Project name:** `mikrotik-tunnel-monitor` (باید با `name` در [`wrangler.jsonc`](wrangler.jsonc) یکی باشد).
-3. **Advanced settings** ← **Root directory / Path:** `cloudflare`
+2. **Project name:** `mikrotik-tunnel-monitor` (باید با `name` در [`wrangler.jsonc`](../wrangler.jsonc) ریشهٔ ریپو یکی باشد).
+3. **Root directory:** همان `/` (پیش‌فرض) بماند.
 4. **Build command:** خالی. **Deploy command:** `npx wrangler deploy` (پیش‌فرض).
 5. **Create and deploy**. از این به بعد هر push به `main`، Worker را خودکار به‌روز می‌کند.
 
-اگر Worker از قبل با نام دیگری ساخته شده، در **Settings** ← **Build** همین Root directory را بگذارید و `name` را در `wrangler.jsonc` با نام آن Worker یکی کنید.
+اگر Worker از قبل با نام دیگری ساخته شده، `name` را در `wrangler.jsonc` ریشهٔ ریپو با نام آن Worker یکی کنید.
 
 ## ۳. گذاشتن کلید در Worker
 
