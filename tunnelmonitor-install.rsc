@@ -26,6 +26,7 @@
 #
 # Optional, set before /import:
 #   :global tmName     "Tehran-1"      name in messages (default: identity)
+#   :global tmPubIp    "auto"          IP shown next to the name: auto | no | "1.2.3.4"
 #   :global tmSkip     "wg-x,gre-y"    tunnels to ignore
 #   :global tmTables   "yes"           watch routing tables (blackhole) - "no" = off
 #   :global tmSkipT    "to-x,to-y"     routing tables to ignore
@@ -43,6 +44,7 @@
 :global tmToken
 :global tmChat
 :global tmName
+:global tmPubIp
 :global tmSkip
 :global tmSkipT
 :global tmTables
@@ -182,7 +184,7 @@
 # Settings (reloaded after every reboot)
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing scripts..."
-/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
+/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
 /system script add name=TunnelMonitorLearn policy=read,write,policy,test comment="TunnelMonitor: tunnels that answer ping" source=":global tmCapP \",\"; :global tmCapN \",\"; :global tmCapT \",\""
 
 # ---------------------------------------------------------------------
@@ -298,8 +300,40 @@
     :return ($s . " ثانیه")
   }
 
+  :global tmPubIp
+  :global tmPub
+  :local pub ""
+  :if ($tmPubIp != "no") do={
+    :if ([:len $tmPubIp] > 0 && $tmPubIp != "auto") do={
+      :set pub $tmPubIp
+    } else={
+      :do {
+        :foreach r in=[/ip route find where active=yes dst-address=0.0.0.0/0 routing-table=main] do={
+          :if ([:len $pub] = 0) do={
+            :local g [:tostr [/ip route get $r immediate-gw]]
+            :local p [:find $g "%"]
+            :local ifn $g
+            :if ([:typeof $p] = "num") do={:set ifn [:pick $g ($p + 1) [:len $g]]}
+            :local a [/ip address find where interface=$ifn disabled=no]
+            :if ([:len $a] > 0) do={
+              :local ad [/ip address get ($a->0) address]
+              :set pub [:pick $ad 0 [:find $ad "/"]]
+            }
+          }
+        }
+        :if ([:len $pub] > 0) do={
+          :local ipx [:toip $pub]
+          :if (($ipx in 10.0.0.0/8) || ($ipx in 172.16.0.0/12) || ($ipx in 192.168.0.0/16) || ($ipx in 100.64.0.0/10)) do={
+            :set pub [:tostr [/ip cloud get public-address]]
+          }
+        }
+      } on-error={}
+    }
+  }
+  :set tmPub $pub
   :local who $tmName
   :if ([:len $who] = 0) do={:set who [/system identity get name]}
+  :if ([:len $pub] > 0) do={:set who ($who . " | " . $pub)}
   :local pre ("[" . $who . "] ")
   :local stamp ([/system clock get date] . " " . [:pick [:tostr [/system clock get time]] 0 5])
 
@@ -564,6 +598,7 @@
 # ---------------------------------------------------------------------
 /system script add name=TunnelMonitorReport policy=read,write,policy,test,sensitive source={
   :global tmName
+  :global tmPub
   :global tmSt
   :global tmSince
   :global tmRepN
@@ -584,6 +619,7 @@
     }
     :local who $tmName
     :if ([:len $who] = 0) do={:set who [/system identity get name]}
+    :if ([:len $tmPub] > 0) do={:set who ($who . " | " . $tmPub)}
     :local ok 0
     :local bad 0
     :local lines ""
@@ -676,8 +712,10 @@
 :put "[TunnelMonitor] first check (learning which tunnels answer ping)..."
 /system script run TunnelMonitor
 
+:global tmPub
 :local who $tmName
 :if ([:len $who] = 0) do={:set who [/system identity get name]}
+:if ([:len $tmPub] > 0) do={:set who ($who . " | " . $tmPub)}
 :local full ""
 :local pingOnly ""
 :local runOnly ""
