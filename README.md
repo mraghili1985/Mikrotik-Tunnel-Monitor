@@ -128,6 +128,33 @@
 
 ---
 
+## ☁️ رلهٔ تلگرام (Cloudflare Worker)
+
+برای روترهایی که ممکن است از هیچ تانلی به تلگرام نرسند (مثلاً سرور تک‌تانل). روتر اول از تانل‌ها می‌فرستد؛ اگر نشد همان لحظه از رله، و اگر آن هم نشد پیام در صف می‌ماند.
+
+**یک بار، در Cloudflare** (راهنمای کامل: [`cloudflare/README.md`](cloudflare/README.md)):
+1. **Workers & Pages** ← **Create** ← **Import a repository** ← همین ریپو. Root directory همان `/` بماند؛ تنظیمات از [`wrangler.jsonc`](wrangler.jsonc) خوانده می‌شود (`name` آن باید با نام Worker یکی باشد).
+2. **Settings** ← **Variables and Secrets** ← Secret به نام `RELAY_KEY` با یک متن تصادفی طولانی.
+3. **Settings** ← **Domains & Routes** ← **Custom domain**: یک ساب‌دامین **جدید** از دامنهٔ خودتان (مثل `tg.example.com`). از `workers.dev` استفاده نکنید (در ایران فیلتر است) و از ساب‌دامینی که پنل یا کاربران استفاده می‌کنند هم نه.
+4. تست از کامپیوتر: `curl.exe -s -o NUL -w "%{http_code}" -X POST https://tg.example.com/bot1:test/sendMessage` ← باید `403` بدهد.
+
+**روی هر روتر:**
+
+```routeros
+:global tmTgRelay "https://tg.example.com"
+:global tmTgKey "همان RELAY_KEY"
+```
+
+سپس دستور نصب یک‌خطی را دوباره اجرا کنید (توکن لازم نیست). پیام «نصب شد» سطر «رلهٔ تلگرام: فعال» دارد و هر بار که رله استفاده شود، در لاگ `Telegram sent via Cloudflare relay` می‌آید.
+
+**تست رله روی روتر** (مسیر تانل چند ثانیه بسته می‌شود و پیام باید از رله برسد):
+
+```routeros
+:local m [/ip firewall mangle find where comment=TunnelMonitor and chain=output]; /ip firewall mangle disable $m; :global tmQ; :set tmQ ($tmQ, "relay test"); /system script run TunnelMonitorSend; /ip firewall mangle enable $m
+```
+
+---
+
 ## 🔍 بررسی و تست
 
 ```routeros
@@ -156,6 +183,9 @@
 | `Telegram not reachable yet` | token / chat id را چک کنید؛ ربات باید عضو گروه/کانال باشد. پیام در صف می‌ماند |
 | تانلی «فقط وضعیت running» است | جواب پینگ نداده. اگر سر دیگر آدرس دیگری دارد با `tmPeer` بدهید؛ اگر ICMP بسته است، همین‌طور بماند |
 | تانل بعداً پینگ‌پذیر شد | خودکار یاد گرفته می‌شود؛ کاری لازم نیست |
+| رله: `403` در تست روتر | `tmTgKey` با `RELAY_KEY` در Worker یکی نیست |
+| رله: `404` | آدرس اشتباه است؛ `tmTgRelay` فقط دامنه باشد، بدون مسیر و `/` آخر |
+| ساخت Worker: `Could not detect a directory containing static files` | wrangler فایل `wrangler.jsonc` را پیدا نکرده؛ Root directory باید `/` باشد |
 | تانلی را نمی‌خواهید | به `tmSkip` اضافه کنید و دوباره import کنید |
 
 ---
