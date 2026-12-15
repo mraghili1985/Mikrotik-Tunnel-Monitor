@@ -24,7 +24,11 @@
 #            to other routers, and enables them again when it is back.
 #            Server -> table: default profile (or IKEv2 mode-config) ->
 #            its address / pool -> mangle mark-routing rule.
-# - Reboot notice, daily report, optional Uptime Kuma heartbeat.
+# - Health alerts every 5 minutes (tmExtra): CPU, RAM, disk, temperature,
+#   sudden drop of online users, RADIUS not answering, admin logins and
+#   configuration changes, bursts of failed logins.
+# - Reboot notice, daily report (with tunnel traffic and certificates
+#   close to expiry), optional Uptime Kuma heartbeat.
 #
 # INSTALL (in the router terminal):
 #   :global tmToken "123456:ABC..."     (bot token from @BotFather)
@@ -47,6 +51,12 @@
 #   :global tmTgRelay  "https://tg.example.com"  Cloudflare Worker relay, used
 #                                      when Telegram fails through tunnels
 #   :global tmTgKey    "long-random-text"  the relay's RELAY_KEY secret
+#   :global tmExtra    "yes"           health alerts every 5 minutes ("no" = off)
+#   :global tmCpuMax   90              CPU % (10 minutes) before alert
+#   :global tmTempMax  75              temperature (C) before alert
+#   :global tmUsrDrop  50              alert when online users drop this % in 5 min
+#   :global tmLoginN   20              failed logins in 5 min before alert
+#   :global tmCfgIgnore "admin2"       users whose logins/changes are not reported
 #   :global tmFailN    3               failed checks (minutes) before alert
 #   :global tmUpN      2               good checks before "back up"
 #   :global tmRestart  "down"          down | all | no
@@ -65,6 +75,12 @@
 :global tmMode
 :global tmSrv
 :global tmSrvMap
+:global tmExtra
+:global tmCpuMax
+:global tmTempMax
+:global tmUsrDrop
+:global tmLoginN
+:global tmCfgIgnore
 :global tmOff
 :global tmTgRelay
 :global tmTgKey
@@ -105,6 +121,8 @@
 :local srv "no"
 :if ($mode = "advanced") do={:set srv "ovpn,l2tp,sstp,pptp,ikev2"; :if ([:len $tmSrv] > 0) do={:set srv $tmSrv}}
 :if ([:len $tmTgRelay] > 0 && [:pick $tmTgRelay ([:len $tmTgRelay] - 1)] = "/") do={:set tmTgRelay [:pick $tmTgRelay 0 ([:len $tmTgRelay] - 1)]}
+:local extra "yes"
+:if ([:len $tmExtra] > 0) do={:set extra $tmExtra}
 :local tables "yes"
 :if ([:len $tmTables] > 0) do={:set tables $tmTables}
 :local repAt "09:00:00"
@@ -229,7 +247,7 @@
 # Settings (reloaded after every reboot)
 # ---------------------------------------------------------------------
 :put "[TunnelMonitor] installing scripts..."
-/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmMode \"" . $mode . "\"; :global tmSrv \"" . $srv . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
+/system script add name=TunnelMonitorConfig policy=read,write,policy,test,sensitive comment="TunnelMonitor settings" source=(":global tmToken \"" . $tmToken . "\"; :global tmChat \"" . $tmChat . "\"; :global tmName \"" . $tmName . "\"; :global tmPubIp \"" . $tmPubIp . "\"; :global tmSkip \"" . $tmSkip . "\"; :global tmSkipT \"" . $tmSkipT . "\"; :global tmTables \"" . $tables . "\"; :global tmMode \"" . $mode . "\"; :global tmSrv \"" . $srv . "\"; :global tmExtra \"" . $extra . "\"; :global tmCpuMax \"" . $tmCpuMax . "\"; :global tmTempMax \"" . $tmTempMax . "\"; :global tmUsrDrop \"" . $tmUsrDrop . "\"; :global tmLoginN \"" . $tmLoginN . "\"; :global tmCfgIgnore \"" . $tmCfgIgnore . "\"; :global tmTgRelay \"" . $tmTgRelay . "\"; :global tmTgKey \"" . $tmTgKey . "\"; :global tmPeer \"" . $tmPeer . "\"; :global tmNetIp \"" . $netIp . "\"; :global tmFailN " . $failN . "; :global tmUpN " . $upN . "; :global tmRestart \"" . $pol . "\"; :global tmMaxRs " . $maxRs . "; :global tmKuma \"" . $tmKuma . "\"")
 /system script add name=TunnelMonitorLearn policy=read,write,policy,test comment="TunnelMonitor: tunnels that answer ping" source=":global tmCapP \",\"; :global tmCapN \",\"; :global tmCapT \",\"; :global tmOff \",\""
 
 # ---------------------------------------------------------------------
@@ -853,6 +871,39 @@
     }
     :local m ("[" . $who . "] 📊 گزارش روزانه\\nسالم: " . $ok . " | مشکل‌دار: " . $bad)
     :if ([:len $lines] > 0) do={:set m ($m . "\\n" . $lines)} else={:set m ($m . "\\nدر ۲۴ ساعت گذشته هیچ قطعی‌ای نبود.")}
+    :local cl ""
+    :foreach c in=[/certificate find where !ca] do={
+      :do {
+        :local ea [/certificate get $c expires-after]
+        :if ([/certificate get $c expired] = true) do={
+          :set cl ($cl . "\\n⛔ گواهی " . [/certificate get $c name] . " منقضی شده است")
+        } else={
+          :if (([:typeof $ea] = "time") && ($ea < 14d)) do={:set cl ($cl . "\\n⚠️ گواهی " . [/certificate get $c name] . ": " . [:tostr $ea] . " تا انقضا")}
+        }
+      } on-error={}
+    }
+    :if ([:len $cl] > 0) do={:set m ($m . "\\n\\nگواهی‌ها:" . $cl)}
+    :global tmTraf
+    :local tl ""
+    :local nt [:toarray ""]
+    :foreach k,v in=$tmSt do={
+      :local ids [/interface find where name=$k]
+      :if ([:len $ids] > 0) do={
+        :local b ([/interface get ($ids->0) rx-byte] + [/interface get ($ids->0) tx-byte])
+        :set ($nt->$k) $b
+        :if ([:typeof $tmTraf] = "array") do={
+          :local p ($tmTraf->$k)
+          :if ([:typeof $p] = "num") do={
+            :local d ($b - $p)
+            :if ($d < 0) do={:set d $b}
+            :local g10 ($d * 10 / 1073741824)
+            :set tl ($tl . "\\n" . $k . ": " . ($g10 / 10) . "." . ($g10 % 10) . " GB")
+          }
+        }
+      }
+    }
+    :set tmTraf $nt
+    :if ([:len $tl] > 0) do={:set m ($m . "\\n\\nترافیک تانل‌ها از گزارش قبل:" . $tl)}
     :set m ($m . "\\n\\nuptime روتر: " . [/system resource get uptime])
     :set tmQ ($tmQ, $m)
     :set tmRepN [:toarray ""]
@@ -860,6 +911,228 @@
     :set tmRepAt $now
     :if ([:len [/system script find where name="TunnelMonitorSend"]] > 0) do={/system script run TunnelMonitorSend}
   }
+}
+
+# ---------------------------------------------------------------------
+# Health alerts, every 5 minutes: CPU / RAM / disk / temperature,
+# online users drop, RADIUS not answering, router logins and changes,
+# bursts of failed logins
+# ---------------------------------------------------------------------
+/system script add name=TunnelMonitorExtra policy=read,write,policy,test,sensitive source={
+  :global tmQ
+  :global tmX
+  :global tmTraf
+  :global tmSt
+  :global tmName
+  :global tmPub
+  :global tmCpuMax
+  :global tmTempMax
+  :global tmUsrDrop
+  :global tmLoginN
+  :global tmCfgIgnore
+  :if ([:typeof $tmQ] != "array") do={:set tmQ [:toarray ""]}
+  :if ([:typeof $tmX] != "array") do={:set tmX [:toarray ""]}
+  :local who $tmName
+  :if ([:len $who] = 0) do={:set who [/system identity get name]}
+  :if ([:len $tmPub] > 0) do={:set who ($who . " | " . $tmPub)}
+  :local pre ("[" . $who . "] ")
+  :local num do={:if ([:typeof [:tonum $1]] = "num") do={:return [:tonum $1]}; :return $2}
+  # alert once when a check goes bad, once when it is good again
+  :local flip do={
+    :global tmX
+    :local st ($tmX->$k)
+    :if (($s = "bad") && ($st != "bad")) do={:set ($tmX->$k) "bad"; :return $mb}
+    :if (($s = "ok") && ($st = "bad")) do={:set ($tmX->$k) "ok"; :return $mg}
+    :return ""
+  }
+  :local m ""
+
+  # --- CPU (average of 5 samples; bad after 2 runs = 10 minutes) ---
+  :local mx [$num $tmCpuMax 90]
+  :local sum 0
+  :for i from=1 to=5 do={:set sum ($sum + [/system resource get cpu-load]); :delay 2s}
+  :local cpu ($sum / 5)
+  :local c ($tmX->"cpuN")
+  :if ([:typeof $c] != "num") do={:set c 0}
+  :if ($cpu >= $mx) do={:set c ($c + 1)} else={:set c 0}
+  :set ($tmX->"cpuN") $c
+  :local s "keep"
+  :if ($c >= 2) do={:set s "bad"}
+  :if ($cpu < ($mx - 10)) do={:set s "ok"}
+  :set m [$flip k="cpu" s=$s mb=("🔥 بار CPU بالاست: " . $cpu . "% (۱۰ دقیقه بالای " . $mx . "%)") mg=("✅ بار CPU عادی شد: " . $cpu . "%")]
+  :if ([:len $m] > 0) do={:set tmQ ($tmQ, ($pre . $m))}
+
+  # --- RAM and disk ---
+  :local pm ([/system resource get free-memory] * 100 / [/system resource get total-memory])
+  :set s "keep"
+  :if ($pm < 10) do={:set s "bad"}
+  :if ($pm > 15) do={:set s "ok"}
+  :set m [$flip k="mem" s=$s mb=("🧠 حافظهٔ آزاد روتر کم است: " . $pm . "%") mg=("✅ حافظهٔ روتر عادی شد: " . $pm . "% آزاد")]
+  :if ([:len $m] > 0) do={:set tmQ ($tmQ, ($pre . $m))}
+  :local th [/system resource get total-hdd-space]
+  :if ($th > 0) do={
+    :local ph ([/system resource get free-hdd-space] * 100 / $th)
+    :set s "keep"
+    :if ($ph < 10) do={:set s "bad"}
+    :if ($ph > 15) do={:set s "ok"}
+    :set m [$flip k="hdd" s=$s mb=("💾 فضای آزاد دیسک روتر کم است: " . $ph . "%") mg=("✅ فضای دیسک روتر عادی شد: " . $ph . "% آزاد")]
+    :if ([:len $m] > 0) do={:set tmQ ($tmQ, ($pre . $m))}
+  }
+
+  # --- temperature (only on hardware that reports it) ---
+  :local tmx [$num $tmTempMax 75]
+  :local tv -1
+  :do {
+    :foreach h in=[/system health find where (name="temperature" or name="cpu-temperature" or name="board-temperature1")] do={
+      :local v [:tonum [/system health get $h value]]
+      :if (([:typeof $v] = "num") && ($v > $tv)) do={:set tv $v}
+    }
+  } on-error={}
+  :if ($tv >= 0) do={
+    :set s "keep"
+    :if ($tv >= $tmx) do={:set s "bad"}
+    :if ($tv < ($tmx - 5)) do={:set s "ok"}
+    :set m [$flip k="temp" s=$s mb=("🌡 دمای روتر بالاست: " . $tv . "°C") mg=("✅ دمای روتر عادی شد: " . $tv . "°C")]
+    :if ([:len $m] > 0) do={:set tmQ ($tmQ, ($pre . $m))}
+  }
+
+  # --- sudden drop of online VPN users ---
+  :local n [:len [/ppp active find]]
+  :local dr [$num $tmUsrDrop 50]
+  :local prev ($tmX->"usrPrev")
+  :local low ($tmX->"usrLow")
+  :if (([:typeof $prev] = "num") && ($dr > 0)) do={
+    :if ([:typeof $low] = "num") do={
+      :if ($n >= ($low * 70 / 100)) do={
+        :set ($tmX->"usrLow") "-"
+        :set tmQ ($tmQ, ($pre . "📈 کاربران آنلاین برگشتند: " . $n . " (قبل از افت: " . $low . ")"))
+      }
+    } else={
+      :if (($prev >= 10) && ($n <= ($prev * (100 - $dr) / 100))) do={
+        :set ($tmX->"usrLow") $prev
+        :set tmQ ($tmQ, ($pre . "📉 کاربران آنلاین در ۵ دقیقه از " . $prev . " به " . $n . " رسید\\nاحتمالاً مشکل RADIUS، شبکهٔ روتر یا مسیر کاربران به روتر"))
+      }
+    }
+  }
+  :set ($tmX->"usrPrev") $n
+
+  # --- RADIUS servers that stop answering ---
+  :foreach r in=[/radius find where !disabled] do={
+    :do {
+      :local mv [/radius monitor $r once as-value]
+      :local ad [:tostr [/radius get $r address]]
+      :local k ("rad:" . $ad)
+      :local cur (($mv->"requests"), ($mv->"accepts"), ($mv->"rejects"), ($mv->"timeouts"))
+      :local p ($tmX->($k . "#"))
+      :if ([:typeof $p] = "array") do={
+        :local da (($cur->1) - ($p->1))
+        :local dj (($cur->2) - ($p->2))
+        :local dt (($cur->3) - ($p->3))
+        :set s "keep"
+        :if (($dt > 0) && (($da + $dj) = 0)) do={:set s "bad"}
+        :if (($da + $dj) > 0) do={:set s "ok"}
+        :set m [$flip k=$k s=$s mb=("🚫 سرور RADIUS " . $ad . " جواب نمی‌دهد (" . $dt . " درخواست بی‌پاسخ در ۵ دقیقه)\\nکاربران جدید نمی‌توانند وصل شوند") mg=("✅ سرور RADIUS " . $ad . " دوباره جواب می‌دهد")]
+        :if ([:len $m] > 0) do={:set tmQ ($tmQ, ($pre . $m))}
+      }
+      :set ($tmX->($k . "#")) $cur
+    } on-error={}
+  }
+
+  # --- router log: admin logins, configuration changes, failed logins ---
+  :local ign ("," . $tmCfgIgnore . ",")
+  :local hx do={:return [:tonum ("0x" . [:pick [:tostr $1] 1 20])]}
+  :local last ($tmX->"logLast")
+  :local all [/log find]
+  :if ([:len $all] > 0) do={
+    :local newest [$hx ($all->([:len $all] - 1))]
+    :if ([:typeof $last] = "num") do={
+      :local fails [:toarray ""]
+      :local nf 0
+      :local logins ""
+      :local chg [:toarray ""]
+      :foreach i in=[/log find where (message~"login failure for user" or message~"logged in from" or message~" by ")] do={
+        :if ([$hx $i] > $last) do={
+          :local t [/log get $i message]
+          :if ([:typeof [:find $t "login failure for user"]] = "num") do={
+            :local a [:find $t " from "]
+            :local b [:find $t " via "]
+            :if (([:typeof $a] = "num") && ([:typeof $b] = "num")) do={
+              :local ip [:pick $t ($a + 6) $b]
+              :local x ($fails->$ip)
+              :if ([:typeof $x] != "num") do={:set x 0}
+              :set ($fails->$ip) ($x + 1)
+              :set nf ($nf + 1)
+            }
+          } else={
+            :if ([:typeof [:find $t "logged in from"]] = "num") do={
+              :local a [:find $t " from "]
+              :local b [:find $t " via "]
+              :if (([:pick $t 0 5] = "user ") && ([:typeof $a] = "num") && ([:typeof $b] = "num")) do={
+                :local u [:pick $t 5 [:find $t " logged"]]
+                :local via [:pick $t ($b + 5) [:len $t]]
+                :local e ($u . "@" . [:pick $t ($a + 6) $b] . " (" . $via . ")")
+                :if (($via != "api") && ($via != "rest-api") && ([:typeof [:find $ign ("," . $u . ",")]] != "num") && ([:typeof [:find $logins $e]] != "num")) do={
+                  :set logins ($logins . "\\n" . $e)
+                }
+              }
+            } else={
+              :local a [:find $t " by "]
+              :local src [:pick $t ($a + 4) [:len $t]]
+              :local sp [:find $src " "]
+              :if ([:typeof $sp] = "num") do={:set src [:pick $src 0 $sp]}
+              :local cp [:find $src ":"]
+              :local at [:find $src "@"]
+              :if (([:typeof $cp] = "num") && ([:typeof $at] = "num") && ($at > $cp)) do={
+                :local via [:pick $src 0 $cp]
+                :local ua [:pick $src ($cp + 1) [:len $src]]
+                :local sl [:find $ua "/"]
+                :if ([:typeof $sl] = "num") do={:set ua [:pick $ua 0 $sl]}
+                :local u [:pick $ua 0 [:find $ua "@"]]
+                :local vs [:pick $via 0 3]
+                :if ((($vs = "win") || ($vs = "ssh") || ($vs = "web") || ($vs = "tel") || ($vs = "mac")) && ([:typeof [:find $ign ("," . $u . ",")]] != "num")) do={
+                  :local sl2 [:find $via "/"]
+                  :if ([:typeof $sl2] = "num") do={:set via [:pick $via 0 $sl2]}
+                  :local e ($ua . " (" . $via . ")")
+                  :local x ($chg->$e)
+                  :if ([:typeof $x] != "num") do={:set x 0}
+                  :set ($chg->$e) ($x + 1)
+                }
+              }
+            }
+          }
+        }
+      }
+      :if ([:len $logins] > 0) do={:set tmQ ($tmQ, ($pre . "🔐 ورود به روتر:" . $logins))}
+      :if ([:len $chg] > 0) do={
+        :local cl ""
+        :foreach e,x in=$chg do={:set cl ($cl . "\\n" . $e . ": " . $x . " تغییر")}
+        :set tmQ ($tmQ, ($pre . "⚙️ تنظیمات روتر تغییر کرد:" . $cl))
+      }
+      :local ln [$num $tmLoginN 20]
+      :if (($ln > 0) && ($nf >= $ln)) do={
+        :local top ""
+        :for j from=1 to=3 do={
+          :local bi ""
+          :local bn 0
+          :foreach ip,x in=$fails do={:if ($x > $bn) do={:set bn $x; :set bi $ip}}
+          :if ($bn > 0) do={:set top ($top . "\\n" . $bi . " (" . $bn . " بار)"); :set ($fails->$bi) 0}
+        }
+        :set tmQ ($tmQ, ($pre . "🛡 " . $nf . " تلاش ورود ناموفق به روتر در ۵ دقیقهٔ گذشته\\nبیشترین:" . $top))
+      }
+    }
+    :set ($tmX->"logLast") $newest
+  }
+
+  # --- traffic baseline for the daily report ---
+  :if (([:typeof $tmTraf] != "array") && ([:typeof $tmSt] = "array")) do={
+    :set tmTraf [:toarray ""]
+    :foreach k,v in=$tmSt do={
+      :local ids [/interface find where name=$k]
+      :if ([:len $ids] > 0) do={:set ($tmTraf->$k) ([/interface get ($ids->0) rx-byte] + [/interface get ($ids->0) tx-byte])}
+    }
+  }
+
+  :if ([:len $tmQ] > 0 && [:len [/system script find where name="TunnelMonitorSend"]] > 0) do={/system script run TunnelMonitorSend}
 }
 
 # ---------------------------------------------------------------------
@@ -953,6 +1226,7 @@
     :set msg ($msg . "\\n\\nسرورها: هیچ سروری به جدول‌ها وصل پیدا نشد")
   }
 }
+:if ($extra != "no") do={:set msg ($msg . "\\n\\nهشدارهای سلامت (هر ۵ دقیقه): CPU، حافظه، دیسک، دما، افت کاربران، RADIUS، ورود و تغییر تنظیمات")}
 :if ([:len $tmTgRelay] > 0) do={:set msg ($msg . "\\n\\nرلهٔ تلگرام: فعال")}
 :set msg ($msg . "\\n\\nمسیر تلگرام: " . $tgInfo)
 :set tmQ ($tmQ, $msg)
@@ -965,6 +1239,9 @@
 }
 
 /system scheduler add name=TunnelMonitorSched start-time=startup interval=1m policy=read,write,policy,test,sensitive comment="TunnelMonitor: check tunnels" on-event="/system script run TunnelMonitor"
+:if ($extra != "no") do={
+  /system scheduler add name=TunnelMonitorExtraSched start-time=startup interval=5m policy=read,write,policy,test,sensitive comment="TunnelMonitor: health alerts" on-event="/system script run TunnelMonitorExtra"
+}
 :put ""
 :put ("[TunnelMonitor] tunnels watched: " . $cnt)
 :put ("  ping + internet : " . $full)
